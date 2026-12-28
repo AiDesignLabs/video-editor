@@ -1,13 +1,12 @@
 import type {
   IAudioSegment,
   ITransform,
+  IVideoFramesSegment,
   IVideoProtocol,
   SegmentUnion,
-  SourceTimedSegment,
   TrackUnion,
 } from '@video-editor/shared'
 import type { ResolvedTransitionEdge } from './transition-resolver'
-import { sampleSegmentKeyframe, sampleVisualKeyframes } from './keyframes'
 import type {
   ActiveVoiceRef,
   AudioPlanEvent,
@@ -17,8 +16,13 @@ import type {
   VisualEffectParam,
   VisualPlanItem,
 } from './types'
-import { isAudioSegment, isVideoFramesSegment, mapSourceTimeMs as mapSharedSourceTimeMs, normalizePlayRate } from '@video-editor/shared'
-import { collectTransitionByFromSegmentId } from './transition-resolver'
+import { isAudioSegment, isVideoFramesSegment, normalizePlayRate } from '@video-editor/shared'
+import { sampleSegmentKeyframe, sampleVisualKeyframes } from './keyframes'
+import {
+  collectIncomingTransitionByToSegmentId,
+  collectTransitionByFromSegmentId,
+  mapTransitionContinuousSourceTimeMs,
+} from './transition-resolver'
 
 interface ActiveVoiceMeta extends ActiveVoiceRef {
   sourceTimeMs: number
@@ -45,6 +49,7 @@ export function evaluateTimelinePlan(
   const activeVoiceById = new Map<string, ActiveVoiceMeta>()
   const activeEffects = collectActiveEffects(protocol, atMs)
   const transitionByFromSegmentId = collectTransitionByFromSegmentId(protocol)
+  const incomingTransitionByToSegmentId = collectIncomingTransitionByToSegmentId(protocol, transitionByFromSegmentId)
 
   for (let trackIndex = 0; trackIndex < protocol.tracks.length; trackIndex++) {
     const track = protocol.tracks[trackIndex]!
@@ -58,6 +63,7 @@ export function evaluateTimelinePlan(
 
     for (let childIndex = 0; childIndex < track.children.length; childIndex++) {
       const segment = track.children[childIndex]!
+      const incomingTransition = incomingTransitionByToSegmentId.get(segment.id)
       if (!isActiveAt(segment, atMs))
         continue
 
@@ -72,6 +78,7 @@ export function evaluateTimelinePlan(
           childIndex,
           atMs,
           transition: transitionByFromSegmentId.get(segment.id),
+          incomingTransition,
           effects: activeEffects,
         }))
       }
@@ -79,7 +86,7 @@ export function evaluateTimelinePlan(
       if (skipAudio)
         continue
 
-      const voice = toActiveVoiceMeta(segment, track, atMs)
+      const voice = toActiveVoiceMeta(segment, track, atMs, incomingTransition)
       if (voice)
         activeVoiceById.set(voice.voiceId, voice)
     }
@@ -182,6 +189,7 @@ function buildVisualPlanItem(input: {
   childIndex: number
   atMs: number
   transition: ResolvedTransitionEdge | undefined
+  incomingTransition: ResolvedTransitionEdge | undefined
   effects: VisualEffectParam[]
 }): VisualPlanItem {
   const {
@@ -191,6 +199,7 @@ function buildVisualPlanItem(input: {
     childIndex,
     atMs,
     transition,
+    incomingTransition,
     effects,
   } = input
   return {
@@ -199,14 +208,19 @@ function buildVisualPlanItem(input: {
     trackType: track.trackType,
     segmentType: segment.segmentType,
     zOrder: trackOrder * 10000 + childIndex,
-    sourceTimeMs: mapSourceTimeMs(segment, atMs),
+    sourceTimeMs: mapSourceTimeMs(segment, atMs, incomingTransition),
     ...resolveVisualProps(segment, atMs),
     transition: computeTransition(segment, transition, atMs),
     effects: effects.length ? effects : undefined,
   }
 }
 
-function toActiveVoiceMeta(segment: SegmentUnion, track: TrackUnion, atMs: number): ActiveVoiceMeta | undefined {
+function toActiveVoiceMeta(
+  segment: SegmentUnion,
+  track: TrackUnion,
+  atMs: number,
+  incomingTransition?: ResolvedTransitionEdge,
+): ActiveVoiceMeta | undefined {
   if (isAudioSegment(segment)) {
     const relativeMs = Math.max(0, atMs - segment.startTime)
     return {
@@ -232,7 +246,7 @@ function toActiveVoiceMeta(segment: SegmentUnion, track: TrackUnion, atMs: numbe
       segmentId: segment.id,
       trackId: track.trackId,
       segmentKind: 'video',
-      sourceTimeMs: mapRemappableSourceTimeMs(segment, atMs),
+      sourceTimeMs: mapRemappableSourceTimeMs(segment, atMs, incomingTransition),
       gain,
       rate: normalizePlayRate(segment.playRate),
     }
@@ -241,14 +255,22 @@ function toActiveVoiceMeta(segment: SegmentUnion, track: TrackUnion, atMs: numbe
   return undefined
 }
 
-function mapSourceTimeMs(segment: SegmentUnion, atMs: number): number {
+function mapSourceTimeMs(
+  segment: SegmentUnion,
+  atMs: number,
+  incomingTransition?: ResolvedTransitionEdge,
+): number {
   if (isAudioSegment(segment) || isVideoFramesSegment(segment))
-    return mapRemappableSourceTimeMs(segment, atMs)
+    return mapRemappableSourceTimeMs(segment, atMs, incomingTransition)
   return Math.max(0, atMs - segment.startTime)
 }
 
-function mapRemappableSourceTimeMs(segment: SourceTimedSegment, atMs: number): number {
-  return mapSharedSourceTimeMs(segment, atMs)
+function mapRemappableSourceTimeMs(
+  segment: IAudioSegment | IVideoFramesSegment,
+  atMs: number,
+  incomingTransition?: ResolvedTransitionEdge,
+): number {
+  return mapTransitionContinuousSourceTimeMs(segment, atMs, incomingTransition)
 }
 
 function computeTransition(

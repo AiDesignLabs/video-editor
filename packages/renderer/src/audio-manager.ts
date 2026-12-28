@@ -2,6 +2,11 @@ import type { IAudioSegment, IVideoFramesSegment, IVideoProtocol } from '@video-
 import type { AudioPlanEvent, TimelinePlan } from './timeline'
 import { mapSourceTimeMs, normalizePlayRate, sourceSpanMs } from '@video-editor/shared'
 import { createAudioContext } from './audio-context'
+import {
+  collectIncomingTransitionByToSegmentId,
+  computeIncomingTransitionSourceDeficitMs,
+  mapTransitionContinuousSourceTimeMs,
+} from './timeline'
 
 interface Mp4State {
   sources: AudioBufferSourceNode[]
@@ -90,6 +95,7 @@ export class AudioManager {
     if (!this.options.streamRemoteMedia)
       return
     const tasks: Promise<AudioBuffer | undefined>[] = []
+    const incomingByToId = collectIncomingTransitionByToSegmentId(this.protocol)
     for (const track of this.protocol.tracks) {
       for (const segment of track.children) {
         if ((segment.segmentType !== 'audio' && !(segment.segmentType === 'frames' && segment.type === 'video'))
@@ -97,8 +103,9 @@ export class AudioManager {
           || (segment.volume ?? 1) <= 0) {
           continue
         }
-        const start = Math.max(0, segment.fromTime ?? 0)
-        const offset = mapSourceTimeMs(segment, atTimelineMs)
+        const incoming = incomingByToId.get(segment.id)
+        const start = Math.max(0, segment.fromTime ?? 0) + computeIncomingTransitionSourceDeficitMs(segment, incoming)
+        const offset = mapTransitionContinuousSourceTimeMs(segment, atTimelineMs, incoming)
         const windowStart = start + Math.floor(Math.max(0, offset - start) / 2000) * 2000
         const windowEnd = Math.min(start + sourceSpanMs(segment), windowStart + 2000)
         tasks.push(this.loadStreamingBuffer({
@@ -308,8 +315,20 @@ export class AudioManager {
     if (!segment)
       return
     const sourceOffsetMs = this.computeSegmentSourceOffsetMs(segment, event.atTimelineMs, event.sourceTimeMs)
+    const effectiveFromTimeMs = segment.reversed === true
+      ? Math.max(0, segment.fromTime ?? 0)
+      : Math.max(
+          Math.max(0, segment.fromTime ?? 0),
+          sourceOffsetMs - Math.max(0, event.atTimelineMs - segment.startTime) * this.normalizePlayRate(segment.playRate),
+        )
     const streamForward = this.options.streamRemoteMedia && segment.reversed !== true
-    const state = this.getOrCreateDecodedBufferVoice(key, event.segmentKind, segment, streamForward ? sourceOffsetMs : undefined)
+    const state = this.getOrCreateDecodedBufferVoice(
+      key,
+      event.segmentKind,
+      segment,
+      streamForward ? sourceOffsetMs : undefined,
+      effectiveFromTimeMs,
+    )
     if (state.failed) {
       if (segment.reversed === true || streamForward) {
         voice.phase = 'ended'
@@ -335,20 +354,14 @@ export class AudioManager {
     }
 
     if (event.action === 'start' || event.action === 'seek' || streamForward) {
-      const sourceOffsetMs = this.computeSegmentSourceOffsetMs(
-        segment,
-        event.atTimelineMs,
-        event.sourceTimeMs,
-      )
-      const fromTimeMs = Math.max(0, segment.fromTime ?? 0)
-      const maxSourceSec = (fromTimeMs + sourceSpanMs(segment)) / 1000
+      const maxSourceSec = (effectiveFromTimeMs + sourceSpanMs(segment)) / 1000
       const normalizedSourceSec = Math.max(0, sourceOffsetMs / 1000)
       // The decoded buffer of a reversed segment is stored back-to-front, so
       // source time `maxSourceSec` sits at buffer offset 0 and the window is
       // exhausted once the source time walks back down to `fromTime`.
       const reversed = segment.reversed === true
       const exhausted = reversed
-        ? normalizedSourceSec <= (fromTimeMs / 1000) + 0.01
+        ? normalizedSourceSec <= (effectiveFromTimeMs / 1000) + 0.01
         : normalizedSourceSec >= maxSourceSec - 0.01
       if (exhausted) {
         this.stopDecodedBufferVoice(key, { keepVoice: true })
@@ -371,16 +384,20 @@ export class AudioManager {
     segmentKind: 'audio' | 'video',
     segment: AudioElementSegment,
     streamTimeMs?: number,
+    effectiveFromTimeMs?: number,
   ): DecodedBufferVoice {
     const windowMs = 2000
-    const sourceStartMs = Math.max(0, segment.fromTime ?? 0)
+    const baseFromTimeMs = Math.max(0, segment.fromTime ?? 0)
+    const sourceStartMs = typeof effectiveFromTimeMs === 'number' && Number.isFinite(effectiveFromTimeMs)
+      ? Math.max(0, effectiveFromTimeMs)
+      : baseFromTimeMs
     const windowStartMs = streamTimeMs === undefined
       ? sourceStartMs
       : sourceStartMs + Math.floor(Math.max(0, streamTimeMs - sourceStartMs) / windowMs) * windowMs
     const sourceEndMs = sourceStartMs + sourceSpanMs(segment)
     const windowEndMs = streamTimeMs === undefined ? sourceEndMs : Math.min(sourceEndMs, windowStartMs + windowMs)
     const loadSegment = streamTimeMs === undefined
-      ? segment
+      ? (sourceStartMs === baseFromTimeMs ? segment : { ...segment, fromTime: sourceStartMs })
       : {
           ...segment,
           fromTime: windowStartMs,
@@ -389,7 +406,7 @@ export class AudioManager {
         }
     const cacheKey = [
       segment.url,
-      segment.fromTime ?? 0,
+      sourceStartMs,
       segment.endTime - segment.startTime,
       segment.playRate ?? 1,
       segment.reversed === true ? 'reversed' : 'forward',
@@ -580,6 +597,7 @@ export class AudioManager {
         state,
         segment,
         sourceOffsetMs,
+        event.atTimelineMs,
       )
       if (isSourceExhausted) {
         this.pauseAudioElementState(state)
@@ -671,6 +689,7 @@ export class AudioManager {
         state,
         segment,
         sourceOffsetMs,
+        event.atTimelineMs,
       )
       if (isSourceExhausted) {
         this.pauseAudioElementState(state)
@@ -921,10 +940,15 @@ export class AudioManager {
     state: AudioElementState,
     segment: AudioElementSegment,
     sourceOffsetMs: number,
+    atTimelineMs?: number,
   ): { targetSourceSec: number, isSourceExhausted: boolean } {
-    const fromTimeMs = Math.max(0, segment.fromTime ?? 0)
+    const baseFromTimeMs = Math.max(0, segment.fromTime ?? 0)
     const segmentSourceDurationMs = sourceSpanMs(segment)
-    const segmentMaxSourceSec = Math.max(0, fromTimeMs + segmentSourceDurationMs) / 1000
+    const rate = this.normalizePlayRate(segment.playRate)
+    const effectiveFromTimeMs = typeof atTimelineMs === 'number' && Number.isFinite(atTimelineMs) && segment.reversed !== true
+      ? Math.max(baseFromTimeMs, sourceOffsetMs - Math.max(0, atTimelineMs - segment.startTime) * rate)
+      : baseFromTimeMs
+    const segmentMaxSourceSec = Math.max(0, effectiveFromTimeMs + segmentSourceDurationMs) / 1000
     const mediaDurationSec = Number.isFinite(state.el.duration) ? Math.max(0, state.el.duration) : undefined
     const effectiveMaxSourceSec = mediaDurationSec === undefined
       ? segmentMaxSourceSec

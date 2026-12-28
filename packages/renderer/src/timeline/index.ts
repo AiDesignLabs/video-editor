@@ -70,6 +70,16 @@ export type {
   CreatePreviewRunnerOptions,
   PreviewRunner,
 } from './preview-runner'
+export {
+  extractProtocolCustomShaders,
+  MAX_CUSTOM_SHADER_SOURCE_LENGTH,
+  normalizeCustomShaderFragment,
+  resolveProtocolEffectDefinition,
+  resolveProtocolTransitionDefinition,
+  validateCustomShaderDefinition,
+  verifyWebGl2FragmentShaderSource,
+} from './protocol-shaders'
+export type { CustomShaderValidationResult } from './protocol-shaders'
 export { createSegmentFilterCache } from './segment-filter-cache'
 
 export type { SegmentAppearanceInput, SegmentFilterCache, SegmentFilterCacheDeps, SegmentFilterEntry, SegmentTransitionInput } from './segment-filter-cache'
@@ -88,7 +98,13 @@ export type {
   TransitionRenderContext,
   TransitionRole,
 } from './transition-registry'
-export { collectTransitionByFromSegmentId } from './transition-resolver'
+export {
+  collectIncomingTransitionByToSegmentId,
+  collectTransitionByFromSegmentId,
+  computeIncomingTransitionSourceDeficitMs,
+  mapIncomingTransitionPreviewSourceTimeMs,
+  mapTransitionContinuousSourceTimeMs,
+} from './transition-resolver'
 
 export type { ResolvedTransitionEdge } from './transition-resolver'
 // Side-effect import: registers the built-in shader transitions.

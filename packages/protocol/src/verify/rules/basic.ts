@@ -32,6 +32,23 @@ export const videoProtocolBasicRule: JSONSchemaType<Omit<IVideoProtocol, 'tracks
         required: ['id', 'name', 'duration', 'fromSegmentId', 'toSegmentId'],
       },
     } as JSONSchemaType<IVideoProtocol>['properties']['transitions'],
+    shaders: {
+      type: 'array',
+      nullable: true,
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          name: { type: 'string', minLength: 1 },
+          kind: { type: 'string', enum: ['transition', 'effect', 'filter'] },
+          fragment: { type: 'string', minLength: 1 },
+          vertex: { type: 'string', nullable: true },
+          uniforms: { type: 'object', nullable: true, additionalProperties: true },
+          padding: { type: 'number', minimum: 0, nullable: true },
+        },
+        required: ['id', 'name', 'kind', 'fragment'],
+      },
+    } as JSONSchemaType<IVideoProtocol>['properties']['shaders'],
     extra: { type: 'object', nullable: true, additionalProperties: true } as JSONSchemaType<IVideoProtocol>['properties']['extra'],
   },
   required: ['id', 'version', 'width', 'height', 'fps', 'tracks'] as const,

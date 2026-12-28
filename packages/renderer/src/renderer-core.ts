@@ -7,7 +7,7 @@ import type { AssetUrlHandle, AssetUrlResolver } from './asset-resolution'
 import type { VisualBox } from './gizmo-math'
 import type { PlaybackStatistics } from './playback-statistics'
 import type { TextRun } from './text'
-import type { ShaderEffectContext, TimelinePlan, VisualRenderItem } from './timeline'
+import type { ResolvedTransitionEdge, ShaderEffectContext, TimelinePlan, VisualRenderItem } from './timeline'
 import type { MaybeRef, PixiDisplayObject } from './types'
 import { openMediaInput } from '@video-editor/media'
 import { createResourceManager, createValidator, getResourceKey } from '@video-editor/protocol'
@@ -39,6 +39,7 @@ import { createPlaybackStatistics } from './playback-statistics'
 import { buildTextRuns, renderTextBitmap } from './text'
 import { measureTextRuns } from './text-bitmap'
 import {
+  collectIncomingTransitionByToSegmentId,
   createEmptyEvaluatorState,
   createPreviewAudioTicker,
   createPreviewRunner,
@@ -46,6 +47,11 @@ import {
   createTimelineTransport,
   createVisualRenderItems,
   evaluateTimelinePlan,
+  getTransitionDefinition,
+  mapIncomingTransitionPreviewSourceTimeMs,
+  resolveEffectDefinition,
+  resolveProtocolEffectDefinition,
+  resolveProtocolTransitionDefinition,
 } from './timeline'
 
 const VIDEO_PRELOAD_LOOKAHEAD_MS = 1500
@@ -189,7 +195,7 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       canvas: HTMLCanvasElement
       texture: Texture
       sprite: Sprite
-      meta?: { width: number, height: number }
+      meta?: { width: number, height: number, durationMs?: number }
     }
     | {
       kind: 'element'
@@ -197,14 +203,14 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       canvas: HTMLCanvasElement
       texture: Texture
       sprite: Sprite
-      meta?: { width: number, height: number }
+      meta?: { width: number, height: number, durationMs?: number }
     }
     | {
       kind: 'frozen'
       canvas: HTMLCanvasElement
       texture: Texture
       sprite: Sprite
-      meta?: { width: number, height: number }
+      meta?: { width: number, height: number, durationMs?: number }
     }
   )
   const videoEntries = new Map<string, VideoEntry>()
@@ -378,7 +384,19 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
   // Filters are reused across frames per segment: only a structural change
   // (different effect chain / newly active palette fields) rebuilds them,
   // animated params are pushed into the live filters each frame.
-  const segmentFilterCache = createSegmentFilterCache()
+  const resolveWebGl2Context = (): WebGL2RenderingContext | null => {
+    const candidate = (app.renderer as { gl?: unknown }).gl
+    return candidate && typeof (candidate as WebGL2RenderingContext).createShader === 'function'
+      ? candidate as WebGL2RenderingContext
+      : null
+  }
+  const segmentFilterCache = createSegmentFilterCache({
+    resolveDefinition: param => resolveProtocolEffectDefinition(validatedProtocol.value, param, resolveWebGl2Context())
+      ?? resolveEffectDefinition(param),
+    resolveTransition: transition => resolveProtocolTransitionDefinition(validatedProtocol.value, transition, resolveWebGl2Context())
+      ?? getTransitionDefinition(transition.transitionId)
+      ?? getTransitionDefinition(transition.transitionName),
+  })
 
   function evictInactiveSegmentFilters(activeIds: Set<string>) {
     segmentFilterCache.evictInactive(activeIds)
@@ -746,7 +764,8 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       return
 
     const windowEndMs = atMs + VIDEO_PRELOAD_LOOKAHEAD_MS
-    const candidates: IVideoFramesSegment[] = []
+    const incomingByToId = collectIncomingTransitionByToSegmentId(protocol)
+    const candidates: Array<{ segment: IVideoFramesSegment, incoming?: ResolvedTransitionEdge }> = []
 
     for (const track of protocol.tracks) {
       for (const segment of track.children) {
@@ -756,16 +775,20 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
           continue
         if (displayCache.has(segment.id) || displayLoading.has(segment.id) || videoDisplayPreloading.has(segment.id))
           continue
-        candidates.push(segment)
+        candidates.push({ segment, incoming: incomingByToId.get(segment.id) })
       }
     }
 
-    candidates.sort((left, right) => left.startTime - right.startTime)
-    for (const segment of candidates.slice(0, availableSlots))
-      void preloadVideoDisplay(segment, renderGeneration)
+    candidates.sort((left, right) => left.segment.startTime - right.segment.startTime)
+    for (const { segment, incoming } of candidates.slice(0, availableSlots))
+      void preloadVideoDisplay(segment, renderGeneration, incoming)
   }
 
-  async function preloadVideoDisplay(segment: IVideoFramesSegment, generation: number) {
+  async function preloadVideoDisplay(
+    segment: IVideoFramesSegment,
+    generation: number,
+    incoming?: ResolvedTransitionEdge,
+  ) {
     videoDisplayPreloading.add(segment.id)
     try {
       const display = await loadDisplay(segment)
@@ -775,7 +798,10 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       }
       if (display && !displayCache.has(segment.id))
         displayCache.set(segment.id, display)
-      await updateVideoFrame(segment, Math.max(segment.fromTime ?? 0, 0))
+      const initialSourceMs = incoming
+        ? mapIncomingTransitionPreviewSourceTimeMs(segment, incoming.duration, 0)
+        : Math.max(segment.fromTime ?? 0, 0)
+      await updateVideoFrame(segment, initialSourceMs)
     }
     catch (err) {
       console.error('[renderer] failed to preload upcoming video segment', segment.url, err)
@@ -974,7 +1000,9 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       return
 
     try {
-      const relativeMs = Math.max(0, sourceTimeMs)
+      let relativeMs = Math.max(0, sourceTimeMs)
+      if (entry.meta?.durationMs && entry.meta.durationMs > 0)
+        relativeMs = Math.min(relativeMs, Math.max(0, entry.meta.durationMs - 16))
       if (entry.kind === 'frozen') {
         const urlKey = getResourceKey(segment.url)
         if (!urlKey)
@@ -1325,7 +1353,7 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       if (frameSequence?.length)
         handle.prepareVideoFrameSequence(frameSequence)
 
-      const { width, height } = await handle.meta({ includeFrameRate: false, includeDuration: false })
+      const { width, height, durationMs } = await handle.meta({ includeFrameRate: false, includeDuration: false })
       if (isStale()) {
         handle.dispose()
         return undefined
@@ -1340,7 +1368,7 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
         reuse.oldTexture?.destroy(true)
       }
 
-      return { kind: 'decoder', handle, canvas, texture, sprite, meta: { width, height } }
+      return { kind: 'decoder', handle, canvas, texture, sprite, meta: { width, height, durationMs } }
     }
     catch (err) {
       handle.dispose()

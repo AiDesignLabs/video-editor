@@ -1,8 +1,9 @@
 import type { ITransform, IVideoProtocol, SegmentUnion } from '@video-editor/shared'
 import type { TransitionRole } from './transition-registry'
 import type { VisualEffectParam, VisualPlanItem } from './types'
-import { isVideoFramesSegment, mapSourceTimeMs } from '@video-editor/shared'
+import { resolveProtocolTransitionDefinition } from './protocol-shaders'
 import { getTransitionDefinition } from './transition-registry'
+import { mapIncomingTransitionPreviewSourceTimeMs } from './transition-resolver'
 
 /** Transition state attached to a render item, consumed by the filter cache. */
 export interface VisualRenderTransition {
@@ -42,7 +43,7 @@ export function createVisualRenderItems(
     // A registered shader transition drives the blend itself, so the plan must
     // emit both sides at their intrinsic opacity. Unresolved transitions keep
     // the legacy opacity crossfade.
-    const shaderDriven = visual.transition ? Boolean(resolveTransitionDefinition(visual.transition)) : false
+    const shaderDriven = visual.transition ? Boolean(resolveTransitionDefinition(protocol, visual.transition)) : false
     const fromOpacity = clamp01(visual.opacity) * (visual.transition && !shaderDriven ? (1 - progress) : 1)
     const transitionDurationMs = normalizeTimeMs(visual.transition?.durationMs)
 
@@ -75,8 +76,7 @@ export function createVisualRenderItems(
 
     if (transitionDurationMs <= 0)
       continue
-    const elapsedTransitionMs = transitionDurationMs * progress
-    const targetSourceTimeMs = mapTransitionTargetSourceTimeMs(targetSegment, elapsedTransitionMs)
+    const targetSourceTimeMs = mapTransitionTargetSourceTimeMs(targetSegment, transitionDurationMs, progress)
     const targetOpacity = readSegmentOpacity(targetSegment) * (shaderDriven ? 1 : progress)
 
     items.push({
@@ -99,9 +99,13 @@ export function createVisualRenderItems(
   return items
 }
 
-/** Resolve by protocol transition id, then by (case-insensitive) name. */
-function resolveTransitionDefinition(transition: NonNullable<VisualPlanItem['transition']>) {
-  return getTransitionDefinition(transition.transitionId)
+/** Resolve protocol-defined custom transitions first, then built-in registry by id or name. */
+function resolveTransitionDefinition(
+  protocol: IVideoProtocol,
+  transition: NonNullable<VisualPlanItem['transition']>,
+) {
+  return resolveProtocolTransitionDefinition(protocol, transition)
+    ?? getTransitionDefinition(transition.transitionId)
     ?? getTransitionDefinition(transition.transitionName)
 }
 
@@ -117,13 +121,12 @@ function indexSegments(protocol: IVideoProtocol): Map<string, SegmentUnion> {
   return segmentById
 }
 
-function mapTransitionTargetSourceTimeMs(segment: SegmentUnion, elapsedTransitionMs: number): number {
-  if (isVideoFramesSegment(segment)) {
-    // The transition target is played from its own start, so the elapsed
-    // transition time is exactly the segment-relative timeline offset.
-    return mapSourceTimeMs(segment, segment.startTime + normalizeTimeMs(elapsedTransitionMs))
-  }
-  return Math.max(0, elapsedTransitionMs)
+function mapTransitionTargetSourceTimeMs(
+  segment: SegmentUnion,
+  transitionDurationMs: number,
+  progress: number,
+): number {
+  return mapIncomingTransitionPreviewSourceTimeMs(segment, transitionDurationMs, progress)
 }
 
 function readSegmentOpacity(segment: SegmentUnion): number {

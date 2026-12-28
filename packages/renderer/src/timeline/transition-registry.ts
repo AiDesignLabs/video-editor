@@ -47,6 +47,8 @@ export interface TransitionDefinition {
   filterOptions?: EffectFilterOptions
   /** Escape hatch; MUST return freshly allocated Filter instances. */
   build?: (role: TransitionRole) => Filter[]
+  /** Optional structural cache key override (e.g. including custom shader source digest). */
+  structuralKey?: (role: TransitionRole) => string
   /** Per-frame update; called every frame without rebuilding. */
   update?: (filters: Filter[], ctx: TransitionRenderContext) => void
   /** Optional custom teardown; defaults to `filter.destroy()` per filter. */
@@ -97,7 +99,7 @@ export function listTransitionDefinitions(): TransitionDefinition[] {
 
 /** Structural identity of a transition occurrence: id plus the rendered role. */
 export function transitionStructuralKey(definition: TransitionDefinition, role: TransitionRole): string {
-  return `transition:${definition.id}:${role}`
+  return definition.structuralKey ? definition.structuralKey(role) : `transition:${definition.id}:${role}`
 }
 
 /** Build the filter instances for one transition occurrence. */

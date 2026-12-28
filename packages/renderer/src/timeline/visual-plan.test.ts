@@ -2,10 +2,10 @@ import type { IVideoFramesSegment, IVideoProtocol } from '@video-editor/shared'
 import type { VisualPlanItem } from './types'
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('pixi.js', async () => (await import('../../test/pixi-mock')).createPixiMock())
-
 import { registerTransition, unregisterTransition } from './transition-registry'
 import { createVisualRenderItems } from './visual-plan'
+
+vi.mock('pixi.js', async () => (await import('../../test/pixi-mock')).createPixiMock())
 
 function createVideoSegment(
   id: string,
@@ -98,7 +98,9 @@ describe('createVisualRenderItems', () => {
     expect(items[0]?.includeAudio).toBe(true)
 
     expect(items[1]?.segment.id).toBe('video-2')
-    expect(items[1]?.sourceTimeMs).toBeCloseTo(250, 6)
+    // `fromTime: 50` is shorter than the 400ms (200ms * playRate 2) transition span,
+    // so the preview starts from 0ms and reaches 200ms at progress 0.5 (400ms at end).
+    expect(items[1]?.sourceTimeMs).toBeCloseTo(200, 6)
     expect(items[1]?.opacity).toBeCloseTo(0.4, 6)
     expect(items[1]?.includeAudio).toBe(false)
   })

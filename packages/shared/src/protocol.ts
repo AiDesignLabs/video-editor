@@ -12,6 +12,7 @@ export interface IVideoProtocol {
   fps: number
   tracks: TrackUnion[]
   transitions?: ITransitionEdge[]
+  shaders?: ICustomShaderDefinition[]
   extra?: ProtocolExtra | null
 }
 
@@ -227,6 +228,26 @@ export interface ITransition {
 export interface ITransitionEdge extends ITransition {
   fromSegmentId: string
   toSegmentId: string
+}
+
+export type ICustomShaderKind = 'transition' | 'effect' | 'filter'
+
+export type ICustomShaderUniformType = 'f32' | 'i32' | 'vec2<f32>' | 'vec3<f32>' | 'vec4<f32>'
+
+export interface ICustomShaderUniform {
+  type: ICustomShaderUniformType
+  value: number | number[]
+}
+
+export interface ICustomShaderDefinition {
+  id: string
+  name: string
+  kind: ICustomShaderKind
+  /** GLSL ES 3.00 fragment shader source (`precision highp float; ... out vec4 finalColor;`). */
+  fragment: string
+  vertex?: string
+  uniforms?: Record<string, ICustomShaderUniform>
+  padding?: number
 }
 
 export interface IPalette {

@@ -45,3 +45,14 @@ export type { EffectDefinition, EffectDefinitionKind, ShaderEffectContext, Visua
 
 export { buildTransitionFilters, listTransitionDefinitions, registerTransition, unregisterTransition, updateTransitionFilters } from './timeline'
 export type { TransitionDefinition, TransitionRenderContext } from './timeline'
+
+export {
+  extractProtocolCustomShaders,
+  MAX_CUSTOM_SHADER_SOURCE_LENGTH,
+  normalizeCustomShaderFragment,
+  resolveProtocolEffectDefinition,
+  resolveProtocolTransitionDefinition,
+  validateCustomShaderDefinition,
+  verifyWebGl2FragmentShaderSource,
+} from './timeline'
+export type { CustomShaderValidationResult } from './timeline'
