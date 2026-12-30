@@ -1,9 +1,9 @@
-import type { IAudioSegment, ITrack, ITrackType, ITransition, ITransitionEdge, IVideoFramesSegment, IVideoProtocol, SegmentUnion, TrackTypeMapSegment, TrackTypeMapTrack, TrackUnion } from '@video-editor/shared'
+import type { IAudioSegment, IProceduralSceneDefinition, ITrack, ITrackType, ITransition, ITransitionEdge, IVideoFramesSegment, IVideoProtocol, SegmentUnion, TrackTypeMapSegment, TrackTypeMapTrack, TrackUnion } from '@video-editor/shared'
 import type { DeepReadonly } from '@vue/reactivity'
 import type { Patch } from 'immer'
 import type { TransactionMeta, TransactionOptions } from './immer'
 import type { PartialByKeys } from './utils'
-import { isAudioSegment, isVideoFramesSegment, sampleKeyframes } from '@video-editor/shared'
+import { isAudioSegment, isSceneFramesSegment, isVideoFramesSegment, sampleKeyframes } from '@video-editor/shared'
 import { computed, reactive, readonly, ref, toRaw } from '@vue/reactivity'
 import { createValidator } from '../verify'
 import { MAX_CANVAS_SIZE, MIN_CANVAS_SIZE, MIN_FPS } from '../verify/rules'
@@ -210,6 +210,7 @@ function collectExplicitTransitionEdges(mainTrack: TrackTypeMapTrack['frames'], 
       duration: edge.duration,
       fromSegmentId: edge.fromSegmentId,
       toSegmentId: edge.toSegmentId,
+      ...(edge.params ? { params: clone(edge.params) } : {}),
     })
   }
 
@@ -236,6 +237,7 @@ function syncProtocolTransitionEdges(protocol: IVideoProtocol) {
       duration: edge.duration,
       fromSegmentId: fromSegment.id,
       toSegmentId: toSegment.id,
+      ...(edge.params ? { params: clone(edge.params) } : {}),
     })
   }
   protocol.transitions = transitions
@@ -1214,6 +1216,13 @@ export function createVideoProtocolManager(protocol: IVideoProtocol, options?: {
           right.fromTime = Math.max(0, originalFromTime + cutSourceMs)
         }
       }
+      else if (isSceneFramesSegment(left) && isSceneFramesSegment(right)) {
+        const rate = typeof left.playRate === 'number' && Number.isFinite(left.playRate)
+          ? Math.min(100, Math.max(0.1, left.playRate))
+          : 1
+        const originalFromTime = left.fromTime ?? 0
+        right.fromTime = Math.max(0, originalFromTime + (timelineMs - left.startTime) * rate)
+      }
 
       // A split must be audibly seamless: fade-in stays on the left half,
       // fade-out on the right, both clamped to their half's duration.
@@ -1471,6 +1480,61 @@ export function createVideoProtocolManager(protocol: IVideoProtocol, options?: {
     return { success: true }
   }
 
+  /** Insert or update a procedural `frame(t)` scene definition in `protocol.scenes` as an undoable step. */
+  const upsertScene = (scene: IProceduralSceneDefinition): { success: boolean, error?: string } => {
+    if (!scene || typeof scene.id !== 'string' || !scene.id.trim())
+      return { success: false, error: 'scene id must be a non-empty string' }
+    if (typeof scene.name !== 'string' || !scene.name.trim())
+      return { success: false, error: 'scene name must be a non-empty string' }
+    if (scene.runtime !== 'shader' && scene.runtime !== 'canvas2d')
+      return { success: false, error: 'scene runtime must be "shader" or "canvas2d"' }
+    if (typeof scene.code !== 'string' || !scene.code.trim())
+      return { success: false, error: 'scene code must be a non-empty string' }
+
+    const cleanScene = clone(scene)
+    cleanScene.id = cleanScene.id.trim()
+    try {
+      const candidate = clone(toRaw(protocolRef.value)) as IVideoProtocol
+      const list = candidate.scenes ? [...candidate.scenes] : []
+      const existingIdx = list.findIndex(item => item.id === cleanScene.id)
+      if (existingIdx >= 0)
+        list[existingIdx] = cleanScene
+      else
+        list.push(cleanScene)
+      candidate.scenes = list
+      validator.verifyBasic(candidate)
+    }
+    catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : 'invalid procedural scene definition' }
+    }
+
+    updateProtocolWithMeta((protocol) => {
+      if (!protocol.scenes)
+        protocol.scenes = []
+      const idx = protocol.scenes.findIndex(item => item.id === cleanScene.id)
+      if (idx >= 0)
+        protocol.scenes[idx] = clone(cleanScene)
+      else
+        protocol.scenes.push(clone(cleanScene))
+    }, { label: 'upsert-scene', data: { sceneId: cleanScene.id } })
+    return { success: true }
+  }
+
+  /** Remove a procedural `frame(t)` scene definition from `protocol.scenes`. */
+  const removeScene = (sceneId: string): { success: boolean } => {
+    const trimmed = sceneId.trim()
+    if (!trimmed || !protocolRef.value.scenes?.some(item => item.id === trimmed))
+      return { success: false }
+    updateProtocolWithMeta((protocol) => {
+      if (!protocol.scenes)
+        return
+      protocol.scenes = protocol.scenes.filter(item => item.id !== trimmed)
+      if (!protocol.scenes.length)
+        delete protocol.scenes
+    }, { label: 'remove-scene', data: { sceneId: trimmed } })
+    return { success: true }
+  }
+
   /**
    * Update the mutable presentation fields of a track (`hidden`, `muted`, `extra`).
    *
@@ -1689,6 +1753,18 @@ export function createVideoProtocolManager(protocol: IVideoProtocol, options?: {
           delete draft.transitions
         else
           draft.transitions = clone(next.transitions)
+        if (next.shaders === undefined)
+          delete draft.shaders
+        else
+          draft.shaders = clone(next.shaders)
+        if (next.luts === undefined)
+          delete draft.luts
+        else
+          draft.luts = clone(next.luts)
+        if (next.scenes === undefined)
+          delete draft.scenes
+        else
+          draft.scenes = clone(next.scenes)
         if (next.extra === undefined)
           delete draft.extra
         else
@@ -1771,6 +1847,8 @@ export function createVideoProtocolManager(protocol: IVideoProtocol, options?: {
     updateTrack,
     setCanvasSize,
     setFps,
+    upsertScene,
+    removeScene,
     replaceTrackId,
     replaceSegmentId,
 

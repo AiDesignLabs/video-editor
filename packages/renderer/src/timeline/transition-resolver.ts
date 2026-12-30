@@ -18,6 +18,7 @@ export interface ResolvedTransitionEdge {
   duration: number
   fromSegmentId: string
   toSegmentId: string
+  params?: Record<string, number | number[]>
 }
 
 interface AdjacentFramePair {
@@ -44,6 +45,7 @@ export function collectTransitionByFromSegmentId(protocol: IVideoProtocol): Map<
       duration,
       fromSegmentId: transition.fromSegmentId,
       toSegmentId: transition.toSegmentId,
+      ...(transition.params ? { params: transition.params } : {}),
     })
   }
 

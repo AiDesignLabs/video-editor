@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import type { ProjectMeta, SegmentAssetBinding } from '@video-editor/protocol'
 import type { ExportTask, Renderer } from '@video-editor/renderer'
-import type { IAudioSegment, IEffectSegment, IFilterSegment, IImageFramesSegment, IKeyframeProperty, IStickerSegment, ITextSegment, ITransform, IVideoFramesSegment, IVideoProtocol, SegmentUnion, TrackUnion } from '@video-editor/shared'
-import type { EffectPresetPreviewContext, SegmentUpdater, TransitionEditPayload } from '@video-editor/ui'
+import type { IAudioSegment, IEffectSegment, IFilterSegment, IImageFramesSegment, IKeyframeProperty, IProceduralSceneDefinition, ISceneFramesSegment, ISceneOverrideValue, IStickerSegment, ISvgStickerMotionPreset, ITextBasic, ITextSegment, ITransform, IVideoFramesSegment, IVideoProtocol, SegmentUnion, TrackUnion } from '@video-editor/shared'
+import type { EffectPresetPreviewContext, ScenePreset, SegmentUpdater, TransitionEditPayload } from '@video-editor/ui'
 import type { Ref } from 'vue'
 import type { ExportSettings } from './export-options'
 import type { GizmoTransformPatch } from './gizmo/types'
 import { createEditorCore } from '@video-editor/editor-core'
 import { createMediaAssetCatalog, createProjectStore, generateThumbnails } from '@video-editor/protocol'
-import { createExportTask, createPresetPreview, createRenderer, definitionLabelKey, listFilterDefinitions, listTransitionDefinitions, listVisualEffectDefinitions } from '@video-editor/renderer'
+import { createExportTask, createPresetPreview, createRenderer, definitionLabelKey, extractProtocolCustomShaders, listFilterDefinitions, listProceduralScenes, listTransitionDefinitions, listVisualEffectDefinitions } from '@video-editor/renderer'
 import { CanvasSizePanel, createDefaultToolbarActions, mergeToolbarActions, PropertyInspector, VideoEditorTimeline } from '@video-editor/ui'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, unref, watch } from 'vue'
+import AiCreativePanel from './AiCreativePanel.vue'
 import AssetPanel from './AssetPanel.vue'
 import { toComposeOptions } from './export-options'
 import ExportDialog from './ExportDialog.vue'
@@ -238,9 +239,12 @@ const error = ref<string | null>(null)
 const captionShifted = ref(false)
 const timelineZoom = ref<number | undefined>(undefined)
 
-type DrawerTab = 'assets' | 'compose' | 'thumbnails' | 'protocol' | 'demo'
+type DrawerTab = 'ai-seeds' | 'assets' | 'compose' | 'thumbnails' | 'protocol' | 'demo'
+type SafeZoneMode = 'none' | 'douyin' | 'xiaohongshu' | 'channels'
+const safeZoneMode = ref<SafeZoneMode>('none')
+const canvasBoxStyle = reactive({ width: '100%', height: '100%' })
 const drawerOpen = ref(false)
-const drawerTab = ref<DrawerTab>('assets')
+const drawerTab = ref<DrawerTab>('ai-seeds')
 
 function openDrawer(tab: DrawerTab) {
   if (drawerOpen.value && drawerTab.value === tab) {
@@ -510,6 +514,8 @@ function observeCanvasHostResize(host: HTMLElement, instance: Renderer) {
     const canvas = instance.app.canvas
     canvas.style.width = `${box.width}px`
     canvas.style.height = `${box.height}px`
+    canvasBoxStyle.width = `${box.width}px`
+    canvasBoxStyle.height = `${box.height}px`
     // The ticker is paused while not playing; re-render one frame at the new size.
     void instance.renderAt(instance.currentTime.value)
   }
@@ -1095,12 +1101,60 @@ onBeforeUnmount(() => {
  * Presets offered by the filter/effect designer. `@video-editor/ui` cannot
  * depend on the renderer, so the host resolves the registry and passes it down.
  */
-const filterPresets = computed(() => listFilterDefinitions()
-  .map(definition => ({ id: definition.id, label: definition.label, labelKey: definitionLabelKey(definition), labels: definition.labels })))
+const customShaderMap = computed(() => {
+  const map = new Map<string, ReturnType<typeof extractProtocolCustomShaders>[number]>()
+  for (const shader of extractProtocolCustomShaders(protocol.value as IVideoProtocol))
+    map.set(shader.id, shader)
+  return map
+})
 
-const effectPresets = computed(() => listVisualEffectDefinitions()
-  .filter(definition => !definition.id.startsWith('legacy:'))
-  .map(definition => ({ id: definition.id, label: definition.label, labelKey: definitionLabelKey(definition), labels: definition.labels })))
+const filterPresets = computed(() => {
+  const builtIns = listFilterDefinitions().map(definition => ({
+    id: definition.id,
+    label: definition.label,
+    labelKey: definitionLabelKey(definition),
+    labels: definition.labels,
+    paramsSchema: customShaderMap.value.get(definition.id)?.paramsSchema,
+  }))
+  const customOnly = [...customShaderMap.value.values()]
+    .filter(shader => shader.kind === 'filter' && !builtIns.some(b => b.id === shader.id))
+    .map(shader => ({ id: shader.id, label: shader.name, paramsSchema: shader.paramsSchema }))
+  return [...customOnly, ...builtIns]
+})
+
+const effectPresets = computed(() => {
+  const builtIns = listVisualEffectDefinitions()
+    .filter(definition => !definition.id.startsWith('legacy:'))
+    .map(definition => ({
+      id: definition.id,
+      label: definition.label,
+      labelKey: definitionLabelKey(definition),
+      labels: definition.labels,
+      paramsSchema: customShaderMap.value.get(definition.id)?.paramsSchema,
+    }))
+  const customOnly = [...customShaderMap.value.values()]
+    .filter(shader => shader.kind === 'effect' && !builtIns.some(b => b.id === shader.id))
+    .map(shader => ({ id: shader.id, label: shader.name, paramsSchema: shader.paramsSchema }))
+  return [...customOnly, ...builtIns]
+})
+
+const scenePresets = computed<ScenePreset[]>(() => {
+  const registered = listProceduralScenes().map(scene => ({
+    id: scene.id,
+    label: scene.name,
+    runtime: scene.runtime,
+    paramsSchema: scene.paramsSchema,
+  }))
+  const inProtocol = (protocol.value.scenes ?? [])
+    .filter(scene => !registered.some(item => item.id === scene.id))
+    .map(scene => ({
+      id: scene.id,
+      label: scene.name,
+      runtime: scene.runtime,
+      paramsSchema: scene.paramsSchema,
+    }))
+  return [...inProtocol, ...registered]
+})
 
 let activePresetPreviewCleanup: (() => void) | undefined
 
@@ -1469,6 +1523,99 @@ function handleAddSegmentClick(data: {
     }
   }
 }
+function handleAddFlowerText(text: ITextBasic, label: string) {
+  commands.setCurrentTime(currentTimeMs.value)
+  const textTrackId = state.trackMap.value.text?.[0]?.trackId
+  const newSegment: Omit<ITextSegment, 'id'> = {
+    segmentType: 'text',
+    startTime: 0,
+    endTime: 4000,
+    texts: [text],
+    transform: {
+      position: [0, 0.35, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    },
+    extra: { label },
+  }
+  const result = commands.addSegment(newSegment, textTrackId)
+  if (result.id)
+    commands.setSelectedSegment(result.id)
+}
+
+function handleAddSvgSticker(payload: { url: string, svg: string, motionPreset: ISvgStickerMotionPreset, label: string, scale: number }) {
+  commands.setCurrentTime(currentTimeMs.value)
+  const stickerTrackId = state.trackMap.value.sticker?.[0]?.trackId
+  const newSegment: Omit<IStickerSegment, 'id'> = {
+    segmentType: 'sticker',
+    format: 'svg',
+    url: payload.url,
+    svg: payload.svg,
+    svgMotion: { preset: payload.motionPreset, speed: 1.2, amplitude: 1 },
+    startTime: 0,
+    endTime: 4000,
+    transform: {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [payload.scale, payload.scale, 1],
+    },
+    extra: { label: payload.label },
+  }
+  const result = commands.addSegment(newSegment, stickerTrackId)
+  if (result.id)
+    commands.setSelectedSegment(result.id)
+}
+
+function handleAddLutFilter(payload: { filterId: string, name: string }) {
+  commands.setCurrentTime(currentTimeMs.value)
+  const filterTrackId = state.trackMap.value.filter?.[0]?.trackId
+  const newSegment: Omit<IFilterSegment, 'id'> = {
+    segmentType: 'filter',
+    filterId: payload.filterId,
+    name: payload.name,
+    intensity: 0.85,
+    startTime: 0,
+    endTime: 5000,
+  }
+  const result = commands.addSegment(newSegment, filterTrackId)
+  if (result.id)
+    commands.setSelectedSegment(result.id)
+}
+
+function handleAddProceduralScene(payload: {
+  sceneId: string
+  url: string
+  label: string
+  overrides: Record<string, ISceneOverrideValue>
+  customDefinition?: IProceduralSceneDefinition
+}) {
+  commands.setCurrentTime(currentTimeMs.value)
+  const framesTrackId = mainFramesTrack.value?.trackId
+  const newSegment: Omit<ISceneFramesSegment, 'id'> = {
+    segmentType: 'frames',
+    type: 'scene',
+    sceneId: payload.sceneId,
+    url: payload.customDefinition ? `scene://protocol/${payload.sceneId}` : payload.url,
+    overrides: { ...payload.overrides },
+    startTime: 0,
+    endTime: 4000,
+    fillMode: 'cover',
+    extra: { label: payload.label },
+  }
+  const result = commands.transaction(() => {
+    if (payload.customDefinition) {
+      const saved = commands.upsertScene(payload.customDefinition)
+      if (!saved.success)
+        throw new Error(saved.error ?? 'Failed to save procedural scene definition')
+    }
+    return commands.addSegment(newSegment, framesTrackId)
+  }, { label: 'add-procedural-scene', data: { sceneId: payload.sceneId } }).value
+  if (result.id) {
+    commands.setSelectedSegment(result.id)
+    const inserted = state.segmentMap.value[result.id]
+    seekTo((inserted ? inserted.startTime + Math.min(800, (inserted.endTime - inserted.startTime) * 0.35) : currentTimeMs.value))
+  }
+}
 </script>
 
 <template>
@@ -1504,12 +1651,29 @@ function handleAddSegmentClick(data: {
       </div>
 
       <div class="topbar__actions">
+        <select v-model="safeZoneMode" class="tool" title="短视频平台安全区遮罩预览">
+          <option value="none">
+            安全区：关闭
+          </option>
+          <option value="douyin">
+            抖音 / TikTok 安全区
+          </option>
+          <option value="xiaohongshu">
+            小红书安全区
+          </option>
+          <option value="channels">
+            视频号安全区
+          </option>
+        </select>
         <button class="tool" :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="toggleTheme">
           {{ theme === 'dark' ? '亮色' : '暗色' }}
         </button>
         <span class="topbar__divider" />
+        <button class="tool" :class="{ 'tool--active': drawerOpen && drawerTab === 'ai-seeds' }" @click="openDrawer('ai-seeds')">
+          ✨ AI 素材工坊
+        </button>
         <button class="tool" :class="{ 'tool--active': drawerOpen && drawerTab === 'assets' }" @click="openDrawer('assets')">
-          素材
+          本地媒体
         </button>
         <button class="tool" :class="{ 'tool--active': drawerOpen && drawerTab === 'thumbnails' }" @click="openDrawer('thumbnails')">
           缩略图
@@ -1541,6 +1705,26 @@ function handleAddSegmentClick(data: {
             @transform-start="handleGizmoTransformStart"
             @transform-end="handleGizmoTransformEnd"
           />
+          <div v-if="safeZoneMode !== 'none'" class="safe-zone-host">
+            <div
+              class="safe-zone-overlay"
+              :style="canvasBoxStyle"
+              :data-platform="safeZoneMode"
+              aria-hidden="true"
+            >
+              <div class="safe-zone-overlay__top">
+                <span>{{ safeZoneMode === 'douyin' ? '顶部搜索 / 直播状态栏遮挡区' : safeZoneMode === 'xiaohongshu' ? '小红书顶部返回 / 分享栏' : '视频号顶部状态栏' }}</span>
+              </div>
+              <div class="safe-zone-overlay__right">
+                <span>❤</span>
+                <span>💬</span>
+                <span>⭐</span>
+              </div>
+              <div class="safe-zone-overlay__bottom">
+                <strong>@创作者 · 标题遮挡区</strong>
+              </div>
+            </div>
+          </div>
           <div v-if="loading" class="stage__placeholder">
             正在初始化 Pixi 渲染器…
           </div>
@@ -1568,6 +1752,7 @@ function handleAddSegmentClick(data: {
           :current-time-ms="currentTimeMs"
           :filter-presets="filterPresets"
           :effect-presets="effectPresets"
+          :scene-presets="scenePresets"
           :preview-preset="previewPreset"
           @update:segment="handleInspectorUpdate"
           @interaction-start="handleInspectorInteractionStart"
@@ -1660,7 +1845,7 @@ function handleAddSegmentClick(data: {
     <section v-if="drawerOpen" class="drawer">
       <nav class="drawer__tabs">
         <button
-          v-for="tab in ([['assets', '素材库'], ['compose', '合成输出'], ['thumbnails', '缩略图'], ['protocol', '协议 JSON'], ['demo', '演示操作']] as Array<[DrawerTab, string]>)"
+          v-for="tab in ([['ai-seeds', '✨ AI 素材工坊'], ['assets', '本地媒体'], ['compose', '合成输出'], ['thumbnails', '缩略图'], ['protocol', '协议 JSON'], ['demo', '演示操作']] as Array<[DrawerTab, string]>)"
           :key="tab[0]"
           class="drawer__tab"
           :class="{ 'drawer__tab--active': drawerTab === tab[0] }"
@@ -1674,7 +1859,16 @@ function handleAddSegmentClick(data: {
       </nav>
 
       <div class="drawer__body">
-        <div v-if="drawerTab === 'assets'" class="drawer__pane">
+        <div v-if="drawerTab === 'ai-seeds'" class="drawer__pane">
+          <AiCreativePanel
+            @add-flower-text="handleAddFlowerText"
+            @add-svg-sticker="handleAddSvgSticker"
+            @add-lut-filter="handleAddLutFilter"
+            @add-procedural-scene="handleAddProceduralScene"
+          />
+        </div>
+
+        <div v-else-if="drawerTab === 'assets'" class="drawer__pane">
           <AssetPanel
             :catalog="assetCatalog"
             @add="handleAssetAdd"

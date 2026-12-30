@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { IChromaKey, IFillMode, IKeyframeProperty, IMask, IPalette, ITextBasic, ITransform, SegmentUnion } from '@video-editor/shared'
+import type { IBlendMode, IChromaKey, IFillMode, IKeyframeProperty, IMask, IPalette, ISceneOverrideValue, ISceneParamSchemaItem, ISvgStickerMotionPreset, ITextBasic, ITransform, SegmentUnion } from '@video-editor/shared'
 import type { DeepReadonly } from 'vue'
-import type { EffectPreset, EffectPresetPreview, SegmentUpdater } from './types'
+import type { EffectPreset, EffectPresetPreview, ScenePreset, SegmentUpdater } from './types'
 import { computed, onBeforeUnmount } from 'vue'
 import NumberField from './NumberField.vue'
 import ChromaKeySection from './sections/ChromaKeySection.vue'
@@ -22,6 +22,8 @@ const props = defineProps<{
   filterPresets?: EffectPreset[]
   /** Selectable presets for effect segments, supplied by the host. */
   effectPresets?: EffectPreset[]
+  /** Selectable procedural `frame(t)` scene presets + schemas for `type: 'scene'` frames segments. */
+  scenePresets?: ScenePreset[]
   previewPreset?: EffectPresetPreview
 }>()
 
@@ -46,8 +48,16 @@ const hasTransform = computed(() => {
 
 const hasOpacity = computed(() => {
   const type = segment.value?.segmentType
-  return type === 'frames' || type === 'text'
+  return type === 'frames' || type === 'text' || type === 'sticker'
 })
+
+const hasBlendMode = computed(() => {
+  const type = segment.value?.segmentType
+  return type === 'frames' || type === 'sticker'
+})
+
+const isSvgSticker = computed(() => segment.value?.segmentType === 'sticker'
+  && (segment.value as { format?: string, svg?: string }).format === 'svg')
 
 const hasPalette = computed(() => {
   const type = segment.value?.segmentType
@@ -63,12 +73,27 @@ const hasMasking = computed(() => {
 const isVideo = computed(() => segment.value?.segmentType === 'frames'
   && (segment.value as DeepReadonly<SegmentUnion> & { type?: string }).type === 'video')
 
+const isScene = computed(() => segment.value?.segmentType === 'frames'
+  && (segment.value as DeepReadonly<SegmentUnion> & { type?: string }).type === 'scene')
+
+const sceneIdValue = computed(() => (segment.value as { sceneId?: string } | null)?.sceneId ?? '')
+const sceneOverridesValue = computed(() => (segment.value as { overrides?: DeepReadonly<Record<string, ISceneOverrideValue>> } | null)?.overrides)
+const activeScenePreset = computed(() => props.scenePresets?.find(item => item.id === sceneIdValue.value))
+const activeSceneSchemaEntries = computed<Array<[string, ISceneParamSchemaItem]>>(() => {
+  const schema = activeScenePreset.value?.paramsSchema
+  return schema ? Object.entries(schema) : []
+})
+
 // Template-friendly accessors (object-type casts inside templates break dts emit).
 const opacityValue = computed(() => (segment.value as { opacity?: number } | null)?.opacity ?? 1)
 const volumeValue = computed(() => (segment.value as { volume?: number } | null)?.volume ?? 1)
 const playRateValue = computed(() => (segment.value as { playRate?: number } | null)?.playRate ?? 1)
 const reversedValue = computed(() => (segment.value as { reversed?: boolean } | null)?.reversed === true)
 const fillModeValue = computed(() => (segment.value as { fillMode?: IFillMode } | null)?.fillMode ?? 'contain')
+const blendModeValue = computed(() => (segment.value as { blendMode?: IBlendMode } | null)?.blendMode ?? 'normal')
+const svgMotionPresetValue = computed(() => (segment.value as { svgMotion?: { preset?: ISvgStickerMotionPreset } } | null)?.svgMotion?.preset ?? 'none')
+const svgMotionSpeedValue = computed(() => (segment.value as { svgMotion?: { speed?: number } } | null)?.svgMotion?.speed ?? 1)
+const effectParamsValue = computed(() => (segment.value as { params?: DeepReadonly<Record<string, number | readonly number[]>> } | null)?.params)
 const transformValue = computed(() => (segment.value as { transform?: DeepReadonly<ITransform> } | null)?.transform)
 const paletteValue = computed(() => (segment.value as { palette?: DeepReadonly<IPalette> } | null)?.palette)
 const maskValue = computed(() => (segment.value as { mask?: DeepReadonly<IMask> } | null)?.mask)
@@ -119,8 +144,46 @@ function update(updater: SegmentUpdater) {
 
 function setOpacity(value: number | undefined) {
   update((draft) => {
-    if (draft.segmentType === 'frames' || draft.segmentType === 'text')
+    if (draft.segmentType === 'frames' || draft.segmentType === 'text' || draft.segmentType === 'sticker')
       draft.opacity = value === undefined ? undefined : Math.max(0, Math.min(1, value))
+  })
+}
+
+function setBlendMode(event: Event) {
+  const value = (event.target as HTMLSelectElement).value as IBlendMode
+  update((draft) => {
+    if (draft.segmentType === 'frames' || draft.segmentType === 'sticker')
+      draft.blendMode = value === 'normal' ? undefined : value
+  })
+}
+
+function setSvgMotionPreset(event: Event) {
+  const preset = (event.target as HTMLSelectElement).value as ISvgStickerMotionPreset
+  update((draft) => {
+    if (draft.segmentType === 'sticker') {
+      draft.svgMotion = preset === 'none'
+        ? { preset: 'none' }
+        : { preset, speed: draft.svgMotion?.speed ?? 1, amplitude: draft.svgMotion?.amplitude ?? 1 }
+    }
+  })
+}
+
+function setSvgMotionSpeed(value: number | undefined) {
+  update((draft) => {
+    if (draft.segmentType === 'sticker' && draft.svgMotion)
+      draft.svgMotion.speed = value === undefined ? 1 : Math.max(0.05, Math.min(10, value))
+  })
+}
+
+function setEffectParam(key: string, value: number | undefined) {
+  update((draft) => {
+    if (draft.segmentType !== 'filter' && draft.segmentType !== 'effect')
+      return
+    if (value === undefined || !Number.isFinite(value))
+      return
+    if (!draft.params)
+      draft.params = {}
+    draft.params[key] = value
   })
 }
 
@@ -140,8 +203,63 @@ function setVolume(value: number | undefined) {
 
 function setPlayRate(value: number | undefined) {
   update((draft) => {
-    if (draft.segmentType === 'audio' || (draft.segmentType === 'frames' && draft.type === 'video'))
+    if (draft.segmentType === 'audio' || (draft.segmentType === 'frames' && (draft.type === 'video' || draft.type === 'scene')))
       draft.playRate = value === undefined ? undefined : Math.max(0.1, Math.min(100, value))
+  })
+}
+
+function setScenePresetId(event: Event) {
+  const nextId = (event.target as HTMLSelectElement).value
+  const preset = props.scenePresets?.find(item => item.id === nextId)
+  update((draft) => {
+    if (draft.segmentType === 'frames' && draft.type === 'scene') {
+      draft.sceneId = nextId
+      draft.url = `scene://builtin/${nextId}`
+      const nextOverrides: Record<string, ISceneOverrideValue> = {}
+      if (preset?.paramsSchema) {
+        for (const [k, item] of Object.entries(preset.paramsSchema))
+          nextOverrides[k] = item.default
+      }
+      draft.overrides = nextOverrides
+    }
+  })
+}
+
+function readSceneOverrideNumber(key: string, fallback: number): number {
+  const raw = sceneOverridesValue.value?.[key]
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback
+}
+
+function readSceneOverrideString(key: string, fallback: string): string {
+  const raw = sceneOverridesValue.value?.[key]
+  return typeof raw === 'string' ? raw : fallback
+}
+
+function setSceneOverride(key: string, value: ISceneOverrideValue | undefined) {
+  update((draft) => {
+    if (draft.segmentType !== 'frames' || draft.type !== 'scene')
+      return
+    if (value === undefined)
+      return
+    if (!draft.overrides)
+      draft.overrides = {}
+    draft.overrides[key] = value
+  })
+}
+
+function resetSceneOverrides() {
+  const schema = activeScenePreset.value?.paramsSchema
+  update((draft) => {
+    if (draft.segmentType !== 'frames' || draft.type !== 'scene')
+      return
+    if (!schema) {
+      delete draft.overrides
+      return
+    }
+    const defaults: Record<string, ISceneOverrideValue> = {}
+    for (const [k, item] of Object.entries(schema))
+      defaults[k] = item.default
+    draft.overrides = defaults
   })
 }
 
@@ -375,6 +493,63 @@ function removeTextLine(index: number) {
           </label>
         </template>
 
+        <NumberField
+          v-if="isScene"
+          label="镜头倍速"
+          :model-value="playRateValue"
+          :min="0.2" :max="4" :step="0.1" slider
+          @update:model-value="setPlayRate"
+        />
+
+        <label v-if="hasBlendMode" class="property-inspector__row">
+          <span class="property-inspector__label">混合模式</span>
+          <select
+            class="property-inspector__select"
+            :value="blendModeValue"
+            @change="setBlendMode"
+          >
+            <option value="normal">正常 (Normal)</option>
+            <option value="screen">滤色 (Screen)</option>
+            <option value="add">相加 (Add)</option>
+            <option value="multiply">正片叠底 (Multiply)</option>
+            <option value="overlay">叠加 (Overlay)</option>
+            <option value="soft-light">柔光 (Soft Light)</option>
+            <option value="hard-light">强光 (Hard Light)</option>
+            <option value="color-dodge">颜色减淡 (Color Dodge)</option>
+            <option value="color-burn">颜色加深 (Color Burn)</option>
+            <option value="darken">变暗 (Darken)</option>
+            <option value="lighten">变亮 (Lighten)</option>
+            <option value="difference">差值 (Difference)</option>
+            <option value="exclusion">排除 (Exclusion)</option>
+          </select>
+        </label>
+
+        <template v-if="isSvgSticker">
+          <label class="property-inspector__row">
+            <span class="property-inspector__label">贴纸律动</span>
+            <select
+              class="property-inspector__select"
+              :value="svgMotionPresetValue"
+              @change="setSvgMotionPreset"
+            >
+              <option value="none">静止</option>
+              <option value="pulse">心跳脉冲</option>
+              <option value="bounce">活力弹跳</option>
+              <option value="float">悬浮摇曳</option>
+              <option value="wiggle">灵动摆动</option>
+              <option value="spin">持续旋转</option>
+              <option value="pop-in">弹簧入场</option>
+            </select>
+          </label>
+          <NumberField
+            v-if="svgMotionPresetValue !== 'none'"
+            label="律动速度"
+            :model-value="svgMotionSpeedValue"
+            :min="0.2" :max="4" :step="0.1" slider
+            @update:model-value="setSvgMotionSpeed"
+          />
+        </template>
+
         <label v-if="segment.segmentType === 'frames' || segment.segmentType === 'sticker'" class="property-inspector__row">
           <span class="property-inspector__label">填充</span>
           <select
@@ -405,6 +580,75 @@ function removeTextLine(index: number) {
         </template>
       </div>
 
+      <div v-if="isScene" class="property-inspector__section">
+        <div class="property-inspector__row">
+          <span class="property-inspector__label">frame(t)</span>
+          <select
+            v-if="scenePresets?.length"
+            class="property-inspector__select property-inspector__select--grow"
+            :value="sceneIdValue"
+            @change="setScenePresetId"
+          >
+            <option
+              v-if="sceneIdValue && !activeScenePreset"
+              :value="sceneIdValue"
+              disabled
+            >
+              {{ sceneIdValue }} (定义缺失，请切换镜头)
+            </option>
+            <option
+              v-for="preset in scenePresets"
+              :key="preset.id"
+              :value="preset.id"
+            >
+              {{ preset.label }} ({{ preset.runtime === 'shader' ? 'Shader' : 'Canvas2D' }})
+            </option>
+          </select>
+          <span v-else class="property-inspector__hint">{{ sceneIdValue }}</span>
+          <button
+            v-if="activeSceneSchemaEntries.length"
+            type="button"
+            class="property-inspector__kf-clear"
+            title="重置无损参数覆盖 (overrides)"
+            @click="resetSceneOverrides"
+          >
+            重置
+          </button>
+        </div>
+
+        <template v-for="[paramKey, schemaItem] in activeSceneSchemaEntries" :key="paramKey">
+          <NumberField
+            v-if="schemaItem.type === 'number'"
+            :label="schemaItem.label"
+            :model-value="readSceneOverrideNumber(paramKey, Number(schemaItem.default) || 0)"
+            :min="schemaItem.min ?? 0"
+            :max="schemaItem.max ?? 100"
+            :step="schemaItem.step ?? 0.1"
+            slider
+            @update:model-value="val => setSceneOverride(paramKey, val)"
+          />
+          <label v-else-if="schemaItem.type === 'color'" class="property-inspector__row">
+            <span class="property-inspector__label">{{ schemaItem.label }}</span>
+            <input
+              type="color"
+              class="property-inspector__color"
+              :value="readSceneOverrideString(paramKey, String(schemaItem.default || '#38bdf8'))"
+              @input="e => setSceneOverride(paramKey, (e.target as HTMLInputElement).value)"
+            >
+            <span class="property-inspector__hint">{{ readSceneOverrideString(paramKey, String(schemaItem.default || '#38bdf8')) }}</span>
+          </label>
+          <label v-else class="property-inspector__row">
+            <span class="property-inspector__label">{{ schemaItem.label }}</span>
+            <input
+              type="text"
+              class="property-inspector__text-input"
+              :value="readSceneOverrideString(paramKey, String(schemaItem.default ?? ''))"
+              @input="e => setSceneOverride(paramKey, (e.target as HTMLInputElement).value)"
+            >
+          </label>
+        </template>
+      </div>
+
       <EffectSection
         v-if="segment.segmentType === 'filter'"
         class="property-inspector__section"
@@ -412,10 +656,12 @@ function removeTextLine(index: number) {
         :preset-id="segment.filterId"
         :name="segment.name"
         :intensity="segment.intensity ?? 1"
+        :params="effectParamsValue"
         :presets="filterPresets"
         :preview="previewPreset"
         @change-preset="setEffectPreset"
         @change-intensity="setIntensity"
+        @change-param="setEffectParam"
       />
 
       <EffectSection
@@ -424,9 +670,11 @@ function removeTextLine(index: number) {
         kind="effect"
         :preset-id="segment.effectId"
         :name="segment.name"
+        :params="effectParamsValue"
         :presets="effectPresets"
         :preview="previewPreset"
         @change-preset="setEffectPreset"
+        @change-param="setEffectParam"
       />
 
       <TextSection
@@ -575,5 +823,31 @@ function removeTextLine(index: number) {
   border: 1px solid var(--ve-overlay-12, rgba(0, 0, 0, 0.12));
   background: var(--ve-surface-elevated, #fff);
   color: var(--ve-content-secondary, rgba(0, 0, 0, 0.55));
+}
+
+.property-inspector .property-inspector__select--grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.property-inspector .property-inspector__text-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid var(--ve-overlay-12, rgba(0, 0, 0, 0.12));
+  background: var(--ve-surface-elevated, #fff);
+  color: var(--ve-content-primary, rgba(0, 0, 0, 0.9));
+}
+
+.property-inspector .property-inspector__color {
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--ve-overlay-12, rgba(0, 0, 0, 0.12));
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
 }
 </style>

@@ -29,6 +29,8 @@ const centerY = computed(() => props.mask?.center[1] ?? 0)
 const sizeW = computed(() => props.mask?.size[0] ?? DEFAULT_MASK.size[0])
 const sizeH = computed(() => props.mask?.size[1] ?? DEFAULT_MASK.size[1])
 const feather = computed(() => props.mask?.feather ?? 0)
+const roundCorner = computed(() => props.mask?.roundCorner ?? 0)
+const expansion = computed(() => props.mask?.expansion ?? 0)
 const rotation = computed(() => props.mask?.rotation ?? 0)
 const inverse = computed(() => props.mask?.inverse ?? false)
 
@@ -41,6 +43,8 @@ function current(): IMask {
     center: [mask.center[0], mask.center[1]],
     size: [mask.size[0], mask.size[1]],
     ...(mask.feather === undefined ? {} : { feather: mask.feather }),
+    ...(mask.roundCorner === undefined ? {} : { roundCorner: mask.roundCorner }),
+    ...(mask.expansion === undefined ? {} : { expansion: mask.expansion }),
     ...(mask.rotation === undefined ? {} : { rotation: mask.rotation }),
     ...(mask.inverse === undefined ? {} : { inverse: mask.inverse }),
   }
@@ -53,7 +57,8 @@ function toggle(event: Event) {
 
 function setShape(event: Event) {
   const next = current()
-  next.shape = (event.target as HTMLSelectElement).value === 'ellipse' ? 'ellipse' : 'rect'
+  const val = (event.target as HTMLSelectElement).value
+  next.shape = val === 'ellipse' || val === 'heart' || val === 'star' ? val : 'rect'
   emit('change', next)
 }
 
@@ -72,6 +77,18 @@ function setSize(axis: 0 | 1, value: number | undefined) {
 function setFeather(value: number | undefined) {
   const next = current()
   next.feather = clamp(value ?? 0, 0, 1)
+  emit('change', next)
+}
+
+function setRoundCorner(value: number | undefined) {
+  const next = current()
+  next.roundCorner = clamp(value ?? 0, 0, 1)
+  emit('change', next)
+}
+
+function setExpansion(value: number | undefined) {
+  const next = current()
+  next.expansion = clamp(value ?? 0, -0.5, 0.5)
   emit('change', next)
 }
 
@@ -107,7 +124,9 @@ function clamp(value: number, min: number, max: number) {
         <span class="pi-mask__label">形状</span>
         <select class="pi-mask__select" :value="shape" @change="setShape">
           <option value="rect">矩形</option>
-          <option value="ellipse">椭圆</option>
+          <option value="ellipse">椭圆 / 圆形</option>
+          <option value="heart">爱心</option>
+          <option value="star">五角星</option>
         </select>
       </label>
 
@@ -130,6 +149,17 @@ function clamp(value: number, min: number, max: number) {
         label="高度" :model-value="sizeH"
         :min="0.05" :max="1" :step="0.01" slider
         @update:model-value="value => setSize(1, value)"
+      />
+      <NumberField
+        v-if="shape === 'rect'"
+        label="圆角" :model-value="roundCorner"
+        :min="0" :max="1" :step="0.01" slider
+        @update:model-value="setRoundCorner"
+      />
+      <NumberField
+        label="扩展" :model-value="expansion"
+        :min="-0.5" :max="0.5" :step="0.01" slider
+        @update:model-value="setExpansion"
       />
       <NumberField
         label="羽化" :model-value="feather"

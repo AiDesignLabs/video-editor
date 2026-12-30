@@ -12,6 +12,7 @@ export interface VisualRenderTransition {
   durationMs: number
   transitionId?: string
   transitionName?: string
+  params?: Record<string, number | number[]>
 }
 
 export interface VisualRenderItem {
@@ -61,6 +62,7 @@ export function createVisualRenderItems(
             durationMs: transitionDurationMs,
             transitionId: visual.transition.transitionId,
             transitionName: visual.transition.transitionName,
+            ...(visual.transition.params ? { params: visual.transition.params } : {}),
           }
         : undefined,
     })
@@ -92,6 +94,7 @@ export function createVisualRenderItems(
         durationMs: transitionDurationMs,
         transitionId: visual.transition.transitionId,
         transitionName: visual.transition.transitionName,
+        ...(visual.transition.params ? { params: visual.transition.params } : {}),
       },
     })
   }

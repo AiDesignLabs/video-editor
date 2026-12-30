@@ -1,9 +1,32 @@
-import type { ITransform, IVideoProtocol, SegmentUnion } from '@video-editor/shared'
+import type { IBlendMode, ITransform, IVideoProtocol, SegmentUnion } from '@video-editor/shared'
+import type { BLEND_MODES } from 'pixi.js'
 import type { SegmentLayout } from './layout'
 import type { PixiDisplayObject } from './types'
 import { toRaw } from '@vue/reactivity'
 import { Graphics, Sprite, Texture } from 'pixi.js'
 import { computeSegmentLayout, resolveFillSize } from './layout'
+
+const VALID_BLEND_MODES = new Set<IBlendMode>([
+  'normal',
+  'add',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+])
+
+export function resolveSegmentBlendMode(segment: SegmentUnion): BLEND_MODES {
+  if ('blendMode' in segment && typeof segment.blendMode === 'string' && VALID_BLEND_MODES.has(segment.blendMode as IBlendMode))
+    return segment.blendMode as BLEND_MODES
+  return 'normal'
+}
 
 export function collectResourceUrls(protocol: IVideoProtocol) {
   const urls = new Set<string>()
@@ -81,6 +104,7 @@ export function applyDisplayProps(
   }
 
   display.alpha = opacity
+  ;(display as PixiDisplayObject & { blendMode?: BLEND_MODES }).blendMode = resolveSegmentBlendMode(segment)
 
   return result
 }

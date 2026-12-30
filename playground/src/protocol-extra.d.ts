@@ -9,6 +9,7 @@ declare module '@video-editor/shared' {
     }
     text: {
       author?: string
+      label?: string
     }
     audio: {
       label?: string

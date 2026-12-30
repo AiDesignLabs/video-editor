@@ -13,6 +13,8 @@ export interface TransitionRenderContext {
   progress: number
   /** Whether this display is the outgoing (`from`) or incoming (`to`) side. */
   role: TransitionRole
+  /** Optional custom uniform parameter overrides from `ITransitionEdge.params`. */
+  params?: Record<string, number | number[]>
 }
 
 /**

@@ -13,6 +13,8 @@ export interface IVideoProtocol {
   tracks: TrackUnion[]
   transitions?: ITransitionEdge[]
   shaders?: ICustomShaderDefinition[]
+  luts?: ILutDefinition[]
+  scenes?: IProceduralSceneDefinition[]
   extra?: ProtocolExtra | null
 }
 
@@ -47,7 +49,7 @@ export interface TrackTypeMapSegment {
   effect: EffectSegment<'effect'>
   filter: FilterSegment<'filter'>
 }
-export type IFramesSegmentUnion = IVideoFramesSegment | IImageFramesSegment | I3DFramesSegment
+export type IFramesSegmentUnion = IVideoFramesSegment | IImageFramesSegment | I3DFramesSegment | ISceneFramesSegment
 export type ITextSegment = TextSegment<'text'>
 export type IStickerSegment = StickerSegment<'sticker'>
 export type IAudioSegment = AudioSegment<'audio'>
@@ -82,13 +84,19 @@ export type ProtocolExtra = ProtocolExtraRegistry extends Record<string, never>
   ? Record<string, never>
   : NonNullable<ProtocolExtraRegistry>
 
+export type IBlendMode
+  = 'normal' | 'add' | 'multiply' | 'screen' | 'overlay'
+    | 'darken' | 'lighten' | 'color-dodge' | 'color-burn'
+    | 'hard-light' | 'soft-light' | 'difference' | 'exclusion'
+
 interface IFramesSegment extends ISegment<'frames'> {
-  type: 'image' | 'video' | '3D'
+  type: 'image' | 'video' | '3D' | 'scene'
   url: string
   /** Stable library identity; `url` remains the last-known usable location. */
   assetId?: string
   transform?: ITransform
   opacity?: number // 0-1
+  blendMode?: IBlendMode
   fillMode?: IFillMode
   animation?: IAnimation
   palette?: IPalette
@@ -111,11 +119,23 @@ export interface IVideoFramesSegment extends IFramesSegment {
 
 export interface IImageFramesSegment extends IFramesSegment {
   type: 'image'
-  format: 'img' | 'gif'
+  format: 'img' | 'gif' | 'svg'
 }
 
 export interface I3DFramesSegment extends IFramesSegment {
   type: '3D'
+}
+
+export type ISceneOverrideValue = number | string | boolean | number[]
+
+export interface ISceneFramesSegment extends IFramesSegment {
+  type: 'scene'
+  /** ID referencing either a built-in scene preset, `protocol.scenes`, or `protocol.shaders` (`kind: 'scene'`). */
+  sceneId: string
+  /** Non-destructive overrides (text, colors, numbers) passed into `frame(ctx, state)` without rewriting code. */
+  overrides?: Record<string, ISceneOverrideValue>
+  fromTime?: number
+  playRate?: number
 }
 
 interface TextSegment<T extends ITrackType> extends ISegment<T> {
@@ -126,12 +146,29 @@ interface TextSegment<T extends ITrackType> extends ISegment<T> {
   animation?: IAnimation
 }
 
+export type ISvgStickerMotionPreset
+  = 'none' | 'pulse' | 'float' | 'spin' | 'wiggle' | 'bounce' | 'pop-in'
+
+export interface ISvgStickerMotion {
+  preset: ISvgStickerMotionPreset
+  /** Cycles per second for periodic motions (`pulse`, `float`, `spin`, `wiggle`, `bounce`). Defaults to 1. */
+  speed?: number
+  /** Normalized motion intensity in [0, 2]. Defaults to 1. */
+  amplitude?: number
+}
+
 interface StickerSegment<T extends ITrackType> extends ISegment<T> {
   segmentType: T
-  format: 'img' | 'gif'
+  format: 'img' | 'gif' | 'svg'
   url: string
+  /** Inline or Agent-generated pure vector SVG markup (strictly sanitized before rasterization). */
+  svg?: string
+  /** Time-accurate declarative vector motion evaluated per frame for both preview and export. */
+  svgMotion?: ISvgStickerMotion
   /** Stable library identity; `url` remains the last-known usable location. */
   assetId?: string
+  opacity?: number // 0-1
+  blendMode?: IBlendMode
   fillMode?: IFillMode
   animation?: IAnimation
   transform?: ITransform
@@ -161,6 +198,7 @@ interface EffectSegment<T extends ITrackType> extends ISegment<T> {
   segmentType: T
   effectId: string
   name: string
+  params?: Record<string, number | number[]>
 }
 
 interface FilterSegment<T extends ITrackType> extends ISegment<T> {
@@ -168,6 +206,7 @@ interface FilterSegment<T extends ITrackType> extends ISegment<T> {
   filterId: string
   name: string
   intensity?: number // 0-1
+  params?: Record<string, number | number[]>
 }
 
 export interface ISegment<T extends ITrackType = ITrackType> {
@@ -228,15 +267,24 @@ export interface ITransition {
 export interface ITransitionEdge extends ITransition {
   fromSegmentId: string
   toSegmentId: string
+  params?: Record<string, number | number[]>
 }
 
-export type ICustomShaderKind = 'transition' | 'effect' | 'filter'
+export type ICustomShaderKind = 'transition' | 'effect' | 'filter' | 'scene'
 
 export type ICustomShaderUniformType = 'f32' | 'i32' | 'vec2<f32>' | 'vec3<f32>' | 'vec4<f32>'
 
 export interface ICustomShaderUniform {
   type: ICustomShaderUniformType
   value: number | number[]
+}
+
+export interface IShaderParamSchemaItem {
+  label: string
+  min: number
+  max: number
+  step?: number
+  default?: number | number[]
 }
 
 export interface ICustomShaderDefinition {
@@ -247,7 +295,52 @@ export interface ICustomShaderDefinition {
   fragment: string
   vertex?: string
   uniforms?: Record<string, ICustomShaderUniform>
+  /** Human-readable parameter bounds for Inspector sliders (keys match `uniforms`). */
+  paramsSchema?: Record<string, IShaderParamSchemaItem>
   padding?: number
+}
+
+export interface ILutDefinition {
+  id: string
+  name: string
+  /** Standard Adobe `.cube` 3D LUT text content (`LUT_3D_SIZE N` + RGB triples). */
+  cube?: string
+  /** Remote or OPFS URL to a `.cube` file or Hald CLUT PNG image. */
+  url?: string
+  /** Cube edge size when loading a pre-baked 2D Hald strip texture (defaults to inferred size). */
+  size?: number
+}
+
+export interface ISceneParamSchemaItem {
+  label: string
+  type: 'number' | 'color' | 'text'
+  default: number | string
+  min?: number
+  max?: number
+  step?: number
+}
+
+/**
+ * Deterministic pure `frame(t)` procedural shot definition.
+ *
+ * Two execution runtimes:
+ * - `'shader'`: GPU GLSL ES 3.00 fragment generator (`uTime`, `uDuration`, `uProgress`, `uResolution`, plus custom uniforms).
+ * - `'canvas2d'`: Pure `frame(ctx, state)` script executed inside an isolated, network-locked Web Worker
+ *   with `OffscreenCanvas` 2D and deterministic seeded `random()` (zero access to `window`, `document`, `fetch`, or cookies).
+ */
+export type IProceduralSceneRuntime = 'shader' | 'canvas2d'
+
+export interface IProceduralSceneDefinition {
+  id: string
+  name: string
+  runtime: IProceduralSceneRuntime
+  /** Source code: GLSL fragment for `'shader'`, or JS function body / `function frame(ctx, state) { ... }` for `'canvas2d'`. */
+  code: string
+  width?: number
+  height?: number
+  /** Default editable overrides (`text`, `color`, numeric knobs) exposed in PropertyInspector without mutating `code`. */
+  paramsSchema?: Record<string, ISceneParamSchemaItem>
+  uniforms?: Record<string, ICustomShaderUniform>
 }
 
 export interface IPalette {
@@ -275,11 +368,15 @@ export interface IPalette {
  * display box: `center` is normalized to [-1, 1] with the origin at the box
  * center (+x right, +y up), `size` is the box-relative full extent in [0, 1].
  */
+export type IMaskShape = 'rect' | 'ellipse' | 'heart' | 'star'
+
 export interface IMask {
-  shape: 'rect' | 'ellipse'
+  shape: IMaskShape
   center: [number, number] // [x, y] in [-1, 1], default [0, 0]
   size: [number, number] // [width, height] in [0, 1], relative to the display box
   feather?: number // edge softness [0, 1], default 0
+  roundCorner?: number // corner radius for rect [0, 1], default 0
+  expansion?: number // expansion / shrink [-0.5, 0.5], default 0
   rotation?: number // degrees [0, 360], default 0
   inverse?: boolean // keep the outside instead of the inside, default false
 }
@@ -292,6 +389,26 @@ export interface IChromaKey {
   spillSuppress?: number // desaturation of leftover key spill [0, 1], default 0
 }
 
+export interface ITextGradientStop {
+  offset: number // [0, 1]
+  color: string
+}
+
+export interface ITextGradient {
+  type?: 'linear' | 'radial'
+  /** Linear gradient angle in degrees (0 = left-to-right, 90 = top-to-bottom). Defaults to 90. */
+  angle?: number
+  stops: ITextGradientStop[]
+}
+
+export interface ITextHighlight {
+  keyword: string
+  fill?: string
+  fillGradient?: ITextGradient
+  stroke?: IStroke
+  scale?: number
+}
+
 export interface ITextBasic {
   content: string
   align?: 'left' | 'center' | 'right' | 'justify'
@@ -302,9 +419,19 @@ export interface ITextBasic {
   fontStyle?: 'normal' | 'italic' | 'oblique'
   underline?: boolean
   fill?: string
+  /** Multi-stop gradient fill for flower text (compiled to pure SVG `<linearGradient>`). */
+  fillGradient?: ITextGradient
   letterSpacing?: number
   leading?: number
   stroke?: IStroke
+  /** Stacked outer strokes from outermost to innermost (rendered with round joins so glyphs stay crisp). */
+  strokes?: IStroke[]
+  /** 3D extrusion offset `[dx, dy]` and color behind all strokes. */
+  extrude?: { offsetX: number, offsetY: number, color: string }
+  /** Substring keyword emphasis overrides within `content`. */
+  highlights?: ITextHighlight[]
+  /** Preset style identifier for inspector matching / AI remixing. */
+  flowerPresetId?: string
   background?: IBackground
 }
 
@@ -319,6 +446,11 @@ export interface IDropShadow {
 export interface IBackground {
   color?: string
   opacity?: number // 0-1
+  paddingX?: number
+  paddingY?: number
+  cornerRadius?: number
+  borderColor?: string
+  borderWidth?: number
 }
 
 export interface IStroke {

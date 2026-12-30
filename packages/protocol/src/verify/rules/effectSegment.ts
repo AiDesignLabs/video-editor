@@ -16,6 +16,7 @@ export const effectSegmentRule: JSONSchemaType<IEffectSegment> = {
     segmentType: { type: 'string', const: 'effect' },
     effectId: { type: 'string' },
     name: { type: 'string' },
+    params: { type: 'object', nullable: true, additionalProperties: true } as JSONSchemaType<IEffectSegment>['properties']['params'],
     keyframes: commonKeyframesProperty as JSONSchemaType<IEffectSegment>['properties']['keyframes'],
     extra: {
       type: 'object',

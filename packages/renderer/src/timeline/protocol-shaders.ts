@@ -75,8 +75,8 @@ export function validateCustomShaderDefinition(input: unknown): CustomShaderVali
     errors.push('Shader "id" must be 1-64 characters of letters, digits, "_" or "-".')
   if (typeof candidate.name !== 'string' || !candidate.name.trim())
     errors.push('Shader "name" must be a non-empty string.')
-  if (candidate.kind !== 'transition' && candidate.kind !== 'effect' && candidate.kind !== 'filter')
-    errors.push('Shader "kind" must be "transition", "effect", or "filter".')
+  if (candidate.kind !== 'transition' && candidate.kind !== 'effect' && candidate.kind !== 'filter' && candidate.kind !== 'scene')
+    errors.push('Shader "kind" must be "transition", "effect", "filter", or "scene".')
 
   if (typeof candidate.fragment !== 'string' || !candidate.fragment.trim()) {
     errors.push('Shader "fragment" must be a non-empty GLSL ES 3.00 string.')
@@ -98,6 +98,8 @@ export function validateCustomShaderDefinition(input: unknown): CustomShaderVali
     errors.push('Shader "fragment" must define "void main(...)".')
   if (!/\bfinalColor\b/.test(stripped))
     errors.push('Shader "fragment" must declare and write to "out vec4 finalColor;".')
+  if (/\bwhile\s*\(/.test(stripped) || /\bdo\s*\{/.test(stripped))
+    errors.push('Unbounded "while" / "do-while" loops are forbidden in custom shaders to prevent GPU hangs.')
   if (!hasBalancedBraces(stripped))
     errors.push('Shader "fragment" has unbalanced "{" and "}" braces.')
 
@@ -260,6 +262,14 @@ export function resolveProtocolTransitionDefinition(
     uniforms: toUniformDeclarations(matched.uniforms),
     ...(matched.padding ? { filterOptions: { padding: matched.padding } } : {}),
     structuralKey: (role: TransitionRole) => `custom-transition:${matched.id}:${sig}:${role}`,
+    update: (filters, ctx) => {
+      const bag = filters[0] ? readFilterUniforms(filters[0], 'uTransition') : undefined
+      if (!bag)
+        return
+      bag.uProgress = Math.min(Math.max(Number.isFinite(ctx.progress) ? ctx.progress : 0, 0), 1)
+      bag.uRole = ctx.role === 'to' ? 1 : 0
+      applyCustomParamOverrides(bag, matched.uniforms, ctx.params)
+    },
   }
 }
 
@@ -314,7 +324,37 @@ export function resolveProtocolEffectDefinition(
         : 1
       bag.uAmount = intensity
       bag.uTime = ctx.timeMs / 1000
+      applyCustomParamOverrides(bag, matched.uniforms, currentParam.params)
     },
+  }
+}
+
+function applyCustomParamOverrides(
+  bag: Record<string, number | number[] | Float32Array>,
+  declared: Record<string, ICustomShaderUniform> | undefined,
+  overrides: Record<string, number | number[]> | undefined,
+) {
+  if (!declared)
+    return
+  for (const [name, decl] of Object.entries(declared)) {
+    const rawVal = overrides && Object.hasOwn(overrides, name)
+      ? overrides[name]
+      : decl.value
+    const expectedLen = UNIFORM_VECTOR_LENGTH[decl.type]
+    if (expectedLen === 1) {
+      if (typeof rawVal === 'number' && Number.isFinite(rawVal))
+        bag[name] = rawVal
+    }
+    else if (expectedLen && Array.isArray(rawVal) && rawVal.length === expectedLen && rawVal.every(v => typeof v === 'number' && Number.isFinite(v))) {
+      const current = bag[name]
+      if (Array.isArray(current) || current instanceof Float32Array) {
+        for (let i = 0; i < expectedLen; i++)
+          current[i] = rawVal[i]!
+      }
+      else {
+        bag[name] = [...rawVal]
+      }
+    }
   }
 }
 

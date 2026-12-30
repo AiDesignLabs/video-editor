@@ -110,13 +110,33 @@ export const commonPaletteDefs: GDefinition<IPalette> = {
 export const INVALID_MASK_SHAPE = 'shape must be a string and one of ["rect", "ellipse"]'
 export const INVALID_CHROMA_KEY_COLOR = 'color must be a hex string like "#00ff00"'
 
+export const SAFE_COLOR_PATTERN = '^(#[0-9a-fA-F]{3,8}|rgba?\\(\\s*[0-9]{1,3}\\s*,\\s*[0-9]{1,3}\\s*,\\s*[0-9]{1,3}(?:\\s*,\\s*[0-9.]+)?\\s*\\))$'
+
+export const BLEND_MODE_ENUM = [
+  'normal',
+  'add',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+] as const
+
 export const commonMaskDefs: GDefinition<IMask> = {
   type: 'object',
   properties: {
-    shape: { type: 'string', enum: ['rect', 'ellipse'] },
+    shape: { type: 'string', enum: ['rect', 'ellipse', 'heart', 'star'] },
     center: { type: 'array', items: { type: 'number', minimum: -1, maximum: 1 }, minItems: 2, maxItems: 2 },
     size: { type: 'array', items: { type: 'number', minimum: 0, maximum: 1 }, minItems: 2, maxItems: 2 },
     feather: { type: 'number', minimum: 0, maximum: 1 },
+    roundCorner: { type: 'number', minimum: 0, maximum: 1 },
+    expansion: { type: 'number', minimum: -0.5, maximum: 0.5 },
     rotation: { type: 'number', minimum: 0, maximum: 360 },
     inverse: { type: 'boolean' },
   },
@@ -147,7 +167,7 @@ export const commonChromaKeyDefs: GDefinition<IChromaKey> = {
 export const commonDropShadowDefs: GDefinition<IDropShadow> = {
   type: 'object',
   properties: {
-    color: { type: 'string', pattern: '^rgba\\([0-9]+,[0-9]+,[0-9]+,[0-9]+\\)$', nullable: true },
+    color: { type: 'string', pattern: SAFE_COLOR_PATTERN, nullable: true },
     opacity: { type: 'number', minimum: 0, maximum: 1 },
     blur: { type: 'number', minimum: 0, maximum: 100 },
     distance: { type: 'number' },
@@ -164,7 +184,7 @@ export const commonDropShadowDefs: GDefinition<IDropShadow> = {
 export const commonStrokeDefs: GDefinition<IStroke> = {
   type: 'object',
   properties: {
-    color: { type: 'string', pattern: '^rgba\\([0-9]+,[0-9]+,[0-9]+,[0-9]+\\)$', nullable: true },
+    color: { type: 'string', pattern: SAFE_COLOR_PATTERN, nullable: true },
     width: { type: 'number' },
     opacity: { type: 'number', minimum: 0, maximum: 1 },
   },
@@ -179,8 +199,13 @@ export const commonStrokeDefs: GDefinition<IStroke> = {
 export const commonBackgroundDefs: GDefinition<IBackground> = {
   type: 'object',
   properties: {
-    color: { type: 'string', pattern: '^rgba\\([0-9]+,[0-9]+,[0-9]+,[0-9]+\\)$', nullable: true },
+    color: { type: 'string', pattern: SAFE_COLOR_PATTERN, nullable: true },
     opacity: { type: 'number', minimum: 0, maximum: 1 },
+    paddingX: { type: 'number', minimum: 0, maximum: 200 },
+    paddingY: { type: 'number', minimum: 0, maximum: 200 },
+    cornerRadius: { type: 'number', minimum: 0, maximum: 200 },
+    borderColor: { type: 'string', pattern: SAFE_COLOR_PATTERN, nullable: true },
+    borderWidth: { type: 'number', minimum: 0, maximum: 32 },
   },
   required: ['color'],
   errorMessage: {
@@ -188,6 +213,29 @@ export const commonBackgroundDefs: GDefinition<IBackground> = {
       color: INVALID_RGBA,
     },
   },
+}
+
+export const commonTextGradientProperty: Definition = {
+  type: 'object',
+  nullable: true,
+  properties: {
+    type: { type: 'string', enum: ['linear', 'radial'] },
+    angle: { type: 'number' },
+    stops: {
+      type: 'array',
+      minItems: 2,
+      maxItems: 12,
+      items: {
+        type: 'object',
+        properties: {
+          offset: { type: 'number', minimum: 0, maximum: 1 },
+          color: { type: 'string', pattern: SAFE_COLOR_PATTERN },
+        },
+        required: ['offset', 'color'],
+      },
+    },
+  },
+  required: ['stops'],
 }
 
 export const commonTextBasicDefs: GDefinition<ITextBasic> = {
@@ -206,10 +254,44 @@ export const commonTextBasicDefs: GDefinition<ITextBasic> = {
     fontWeight: { type: 'string', enum: ['normal', 'bold', 'bolder', 'lighter', '100', '200', '300', '400', '500', '600', '700', '800', '900'] },
     fontStyle: { type: 'string', enum: ['normal', 'italic', 'oblique'] },
     underline: { type: 'boolean' },
-    fill: { type: 'string', pattern: '^rgba\\([0-9]+,[0-9]+,[0-9]+,[0-9]+\\)$', nullable: true },
+    fill: { type: 'string', pattern: SAFE_COLOR_PATTERN, nullable: true },
+    fillGradient: commonTextGradientProperty,
     letterSpacing: { type: 'number' },
     leading: { type: 'number' },
     stroke: { $ref: '#/definitions/IStroke' },
+    strokes: {
+      type: 'array',
+      nullable: true,
+      maxItems: 8,
+      items: { $ref: '#/definitions/IStroke' },
+    },
+    extrude: {
+      type: 'object',
+      nullable: true,
+      properties: {
+        offsetX: { type: 'number', minimum: -64, maximum: 64 },
+        offsetY: { type: 'number', minimum: -64, maximum: 64 },
+        color: { type: 'string', pattern: SAFE_COLOR_PATTERN },
+      },
+      required: ['offsetX', 'offsetY', 'color'],
+    },
+    highlights: {
+      type: 'array',
+      nullable: true,
+      maxItems: 16,
+      items: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', minLength: 1 },
+          fill: { type: 'string', pattern: SAFE_COLOR_PATTERN },
+          fillGradient: commonTextGradientProperty,
+          stroke: { $ref: '#/definitions/IStroke' },
+          scale: { type: 'number', minimum: 0.5, maximum: 3 },
+        },
+        required: ['keyword'],
+      },
+    },
+    flowerPresetId: { type: 'string', nullable: true },
     background: { $ref: '#/definitions/IBackground' },
   },
   required: ['content'],

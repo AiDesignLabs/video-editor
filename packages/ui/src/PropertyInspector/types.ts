@@ -1,4 +1,4 @@
-import type { SegmentUnion } from '@video-editor/shared'
+import type { ISceneParamSchemaItem, IShaderParamSchemaItem, SegmentUnion } from '@video-editor/shared'
 
 /**
  * Mutation callback forwarded by the host to its protocol manager
@@ -17,6 +17,7 @@ export interface EffectPreset {
   label: string
   labelKey?: string
   labels?: Record<string, string>
+  paramsSchema?: Record<string, IShaderParamSchemaItem>
 }
 
 export interface EffectPresetPreviewContext {
@@ -26,3 +27,10 @@ export interface EffectPresetPreviewContext {
 }
 
 export type EffectPresetPreview = (context: EffectPresetPreviewContext) => void | (() => void)
+
+export interface ScenePreset {
+  id: string
+  label: string
+  runtime?: 'shader' | 'canvas2d'
+  paramsSchema?: Record<string, ISceneParamSchemaItem>
+}

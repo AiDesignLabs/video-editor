@@ -261,6 +261,10 @@ export interface EditorCoreCommands {
   setCanvasSize: ProtocolManager['setCanvasSize']
   /** Set the project frame rate as a single undoable step. */
   setFps: ProtocolManager['setFps']
+  /** Persist or update a procedural `frame(t)` scene definition in `protocol.scenes`. */
+  upsertScene: ProtocolManager['upsertScene']
+  /** Remove a procedural `frame(t)` scene definition from `protocol.scenes`. */
+  removeScene: ProtocolManager['removeScene']
   /** Insert a keyframe, or update the value at the same property and time. */
   upsertKeyframe: (input: UpsertKeyframeOptions) => KeyframeCommandResult
   /** Move one keyframe without replacing a frame already at the target time. */

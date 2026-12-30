@@ -1,17 +1,17 @@
 import type { MediaInputHandle } from '@video-editor/media'
 import type { CachedResourceFile } from '@video-editor/protocol'
-import type { IAudioSegment, IKeyframeProperty, ITextSegment, IVideoFramesSegment, IVideoProtocol, SegmentUnion } from '@video-editor/shared'
+import type { IAudioSegment, IKeyframeProperty, ISceneFramesSegment, ITextSegment, IVideoFramesSegment, IVideoProtocol, SegmentUnion } from '@video-editor/shared'
 import type { ComputedRef, Ref, ShallowRef } from '@vue/reactivity'
 import type { Application, ApplicationOptions, Filter as PixiFilter } from 'pixi.js'
 import type { AssetUrlHandle, AssetUrlResolver } from './asset-resolution'
 import type { VisualBox } from './gizmo-math'
 import type { PlaybackStatistics } from './playback-statistics'
-import type { TextRun } from './text'
+import type { ProceduralSceneRuntimeEntry } from './procedural-scene'
 import type { ResolvedTransitionEdge, ShaderEffectContext, TimelinePlan, VisualRenderItem } from './timeline'
 import type { MaybeRef, PixiDisplayObject } from './types'
 import { openMediaInput } from '@video-editor/media'
 import { createResourceManager, createValidator, getResourceKey } from '@video-editor/protocol'
-import { sourceSpanMs } from '@video-editor/shared'
+import { isSceneFramesSegment, normalizePlayRate, sourceSpanMs } from '@video-editor/shared'
 import {
   computed,
   effectScope,
@@ -36,7 +36,17 @@ import {
   reverseAudioBufferInPlace,
 } from './helpers'
 import { createPlaybackStatistics } from './playback-statistics'
-import { buildTextRuns, renderTextBitmap } from './text'
+import {
+  createCanvas2DSceneEntry,
+  createShaderSceneEntry,
+  makeSceneStructuralKey,
+  resolveSceneDefinition,
+  SandboxedCanvasSceneExecutor,
+  updateCanvas2DSceneEntry,
+  updateShaderSceneEntry,
+} from './procedural-scene'
+import { evaluateSvgStickerMotion, rasterizeSafeSvgToBitmap } from './safe-svg'
+import { buildTextRuns, compileFlowerTextToSvg, hasFlowerTextFeatures, renderStyledTextsBitmap } from './text'
 import { measureTextRuns } from './text-bitmap'
 import {
   collectIncomingTransitionByToSegmentId,
@@ -51,8 +61,10 @@ import {
   mapIncomingTransitionPreviewSourceTimeMs,
   resolveEffectDefinition,
   resolveProtocolEffectDefinition,
+  resolveProtocolLutDefinition,
   resolveProtocolTransitionDefinition,
 } from './timeline'
+import './seeds/ai-native-catalog'
 
 const VIDEO_PRELOAD_LOOKAHEAD_MS = 1500
 const VIDEO_PRELOAD_LIMIT = 2
@@ -216,6 +228,8 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
   const videoEntries = new Map<string, VideoEntry>()
   const videoObjectUrls = new Map<HTMLVideoElement, string>()
   const videoDisplayPreloading = new Set<string>()
+  const sceneEntries = new Map<string, ProceduralSceneRuntimeEntry>()
+  const canvasSceneExecutor = new SandboxedCanvasSceneExecutor()
 
   const currentTime = ref(0)
   const isPlaying = ref(false)
@@ -338,9 +352,39 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
         timeMs: renderTimelineMs,
         sourceTimeMs: visual.sourceTimeMs,
       }, visual.transition)
+
+      let displayOpacity = visual.opacity
+      let displayTransform = visual.transform
+      if (segment.segmentType === 'sticker' && segment.svgMotion && segment.svgMotion.preset !== 'none') {
+        const motionDelta = evaluateSvgStickerMotion(
+          segment.svgMotion,
+          Math.max(0, renderTimelineMs - segment.startTime),
+          Math.max(1, segment.endTime - segment.startTime),
+        )
+        displayOpacity = clamp(displayOpacity * motionDelta.opacityMultiplier, 0, 1)
+        const base = displayTransform ?? segment.transform ?? { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }
+        displayTransform = {
+          position: [
+            base.position[0] + motionDelta.offsetXNorm,
+            base.position[1] + motionDelta.offsetYNorm,
+            base.position[2],
+          ],
+          rotation: [
+            base.rotation[0],
+            base.rotation[1],
+            base.rotation[2] + motionDelta.rotationDeg,
+          ],
+          scale: [
+            base.scale[0] * motionDelta.scaleX,
+            base.scale[1] * motionDelta.scaleY,
+            base.scale[2],
+          ],
+        }
+      }
+
       const { layout, baseWidth, baseHeight } = applyDisplayProps(display, segment, stageWidth, stageHeight, {
-        opacity: visual.opacity,
-        transform: visual.transform,
+        opacity: displayOpacity,
+        transform: displayTransform,
       })
       boxes.push({
         segmentId: segment.id,
@@ -357,6 +401,8 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       })
       if (isVideoSegment(segment))
         await updateVideoFrame(segment, visual.sourceTimeMs)
+      else if (isSceneFramesSegment(segment))
+        await updateProceduralSceneFrame(segment, visual.sourceTimeMs)
       if (generation !== renderGeneration)
         return
       renders.push(display)
@@ -391,7 +437,8 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       : null
   }
   const segmentFilterCache = createSegmentFilterCache({
-    resolveDefinition: param => resolveProtocolEffectDefinition(validatedProtocol.value, param, resolveWebGl2Context())
+    resolveDefinition: param => resolveProtocolLutDefinition(validatedProtocol.value, param)
+      ?? resolveProtocolEffectDefinition(validatedProtocol.value, param, resolveWebGl2Context())
       ?? resolveEffectDefinition(param),
     resolveTransition: transition => resolveProtocolTransitionDefinition(validatedProtocol.value, transition, resolveWebGl2Context())
       ?? getTransitionDefinition(transition.transitionId)
@@ -418,7 +465,11 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
     const appearance = 'mask' in segment || 'chromaKey' in segment
       ? { mask: segment.mask, chromaKey: segment.chromaKey }
       : undefined
-    const filters = segmentFilterCache.resolve(segment.id, effects, palette, ctx, transition, appearance)
+    const downstreamFilters = segmentFilterCache.resolve(segment.id, effects, palette, ctx, transition, appearance)
+    const sceneEntry = sceneEntries.get(segment.id)
+    const filters = sceneEntry?.kind === 'shader'
+      ? [sceneEntry.generatorFilter, ...downstreamFilters]
+      : downstreamFilters
 
     ;(display as PixiDisplayObject & { filters?: PixiFilter[] | null }).filters
       = filters.length ? filters : null
@@ -598,6 +649,12 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       destroyVideoEntry(entry)
       videoEntries.delete(id)
     }
+    for (const [id, entry] of sceneEntries) {
+      if (ids.has(id))
+        continue
+      destroySceneEntry(entry)
+      sceneEntries.delete(id)
+    }
   }
 
   function cleanupMediaElementObjectUrls(protocol: IVideoProtocol) {
@@ -631,6 +688,9 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
     for (const entry of videoEntries.values())
       destroyVideoEntry(entry)
     videoEntries.clear()
+    for (const entry of sceneEntries.values())
+      destroySceneEntry(entry)
+    sceneEntries.clear()
   }
 
   function play() {
@@ -817,17 +877,112 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       destroyVideoEntry(entry)
       videoEntries.delete(segmentId)
     }
+    const sceneEntry = sceneEntries.get(segmentId)
+    if (sceneEntry && sceneEntry.sprite === display) {
+      destroySceneEntry(sceneEntry)
+      sceneEntries.delete(segmentId)
+    }
     if (displayCache.get(segmentId) === display)
       displayCache.delete(segmentId)
     if (display && !(display as { destroyed?: boolean }).destroyed)
       display.destroy()
   }
 
+  function destroySceneEntry(entry: ProceduralSceneRuntimeEntry) {
+    entry.sprite.filters = null
+    if (entry.kind === 'shader')
+      entry.generatorFilter.destroy()
+    entry.texture.destroy(true)
+  }
+
+  async function updateProceduralSceneFrame(segment: ISceneFramesSegment, sourceTimeMs: number) {
+    const entry = sceneEntries.get(segment.id)
+    if (!entry)
+      return
+    const definition = resolveSceneDefinition(validatedProtocol.value, segment.sceneId)
+    if (!definition)
+      return
+
+    const rate = normalizePlayRate(segment.playRate)
+    const fromTimeSec = Math.max(0, segment.fromTime ?? 0) / 1000
+    const localTimeSec = fromTimeSec + (Math.max(0, sourceTimeMs) / 1000) * rate
+    const durationSec = Math.max(0.001, ((segment.endTime - segment.startTime) / 1000) * rate)
+
+    if (entry.kind === 'shader') {
+      updateShaderSceneEntry(entry, definition, segment, localTimeSec, durationSec)
+      videoFrameRevision++
+      return
+    }
+
+    const updated = await updateCanvas2DSceneEntry(entry, canvasSceneExecutor, definition, segment, localTimeSec, durationSec)
+    if (updated)
+      videoFrameRevision++
+  }
+
   async function loadDisplay(segment: SegmentUnion): Promise<PixiDisplayObject | undefined> {
+    if (isSceneFramesSegment(segment)) {
+      const definition = resolveSceneDefinition(validatedProtocol.value, segment.sceneId)
+      if (!definition)
+        return placeholder(segment.segmentType, segment.sceneId)
+
+      const stageW = Math.max(2, validatedProtocol.value.width || app.renderer.width || 1280)
+      const stageH = Math.max(2, validatedProtocol.value.height || app.renderer.height || 720)
+      const wantedKey = makeSceneStructuralKey(definition, definition.width ?? stageW, definition.height ?? stageH)
+      const existing = sceneEntries.get(segment.id)
+      if (existing && existing.sceneKey === wantedKey)
+        return existing.sprite
+      if (existing) {
+        destroySceneEntry(existing)
+        sceneEntries.delete(segment.id)
+      }
+
+      const entry = definition.runtime === 'shader'
+        ? createShaderSceneEntry(definition, stageW, stageH, resolveWebGl2Context())
+        : createCanvas2DSceneEntry(definition, stageW, stageH)
+      if (!entry)
+        return placeholder(segment.segmentType, segment.sceneId)
+
+      sceneEntries.set(segment.id, entry)
+      return entry.sprite
+    }
+
     // prioritize static resources via protocol resource manager
     if (segment.segmentType === 'frames' || segment.segmentType === 'sticker') {
+      if (segment.segmentType === 'sticker' && typeof segment.svg === 'string' && segment.svg.trim()) {
+        try {
+          const rendered = await rasterizeSafeSvgToBitmap(segment.svg, Math.min(4, Math.max(2, app.renderer.resolution || 2)))
+          const scale = rendered.bitmap.width / Math.max(1, rendered.width)
+          const texture = new Texture({
+            source: new ImageSource({ resource: rendered.bitmap, resolution: scale }),
+          })
+          return new Sprite(texture)
+        }
+        catch (err) {
+          console.warn('[renderer] rejected unsafe or invalid inline sticker SVG', err)
+          return placeholder(segment.segmentType, segment.url)
+        }
+      }
+
       if (!segment.url)
         return placeholder(segment.segmentType)
+
+      if ('format' in segment && segment.format === 'svg' && segment.url.startsWith('data:image/svg+xml')) {
+        try {
+          const decodedSvg = decodeSvgDataUrl(segment.url)
+          if (decodedSvg) {
+            const rendered = await rasterizeSafeSvgToBitmap(decodedSvg, Math.min(4, Math.max(2, app.renderer.resolution || 2)))
+            const scale = rendered.bitmap.width / Math.max(1, rendered.width)
+            const texture = new Texture({
+              source: new ImageSource({ resource: rendered.bitmap, resolution: scale }),
+            })
+            return new Sprite(texture)
+          }
+        }
+        catch (err) {
+          console.warn('[renderer] rejected unsafe SVG data URL', err)
+          return placeholder(segment.segmentType, segment.url)
+        }
+      }
 
       if ('type' in segment && segment.type === 'video') {
         if (isRenderableVideoUrl(segment.url)) {
@@ -854,8 +1009,23 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
     return undefined
   }
 
-  function computeTextRasterScale(segment: ITextSegment, runs: TextRun[]) {
-    const measured = measureTextRuns(runs)
+  function decodeSvgDataUrl(dataUrl: string): string | undefined {
+    const commaIdx = dataUrl.indexOf(',')
+    if (commaIdx === -1)
+      return undefined
+    const header = dataUrl.slice(0, commaIdx).toLowerCase()
+    const payload = dataUrl.slice(commaIdx + 1)
+    try {
+      if (header.includes(';base64'))
+        return atob(payload)
+      return decodeURIComponent(payload)
+    }
+    catch {
+      return undefined
+    }
+  }
+
+  function computeTextRasterScale(segment: ITextSegment, measured: { width: number, height: number }) {
     const stageWidth = Math.max(1, app.renderer.width)
     const stageHeight = Math.max(1, app.renderer.height)
     // Contain-fit magnification applied by the layout (undefined fillMode => contain).
@@ -878,7 +1048,10 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       return undefined
 
     textDisplayIds.add(segment.id)
-    const rendered = await renderTextBitmap(runs, computeTextRasterScale(segment, runs))
+    const measured = hasFlowerTextFeatures(segment.texts)
+      ? compileFlowerTextToSvg(segment.texts)
+      : measureTextRuns(runs)
+    const rendered = await renderStyledTextsBitmap(segment.texts, computeTextRasterScale(segment, measured))
     // resolution maps the oversampled bitmap back to its CSS-pixel layout size.
     const texture = new Texture({
       source: new ImageSource({ resource: rendered.bitmap, resolution: rendered.scale }),
@@ -1245,7 +1418,7 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
   function shouldUseResourceManager(url: string) {
     if (!url)
       return false
-    if (url.startsWith('data:') || url.startsWith('blob:'))
+    if (url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('scene:'))
       return false
     return true
   }
@@ -1541,6 +1714,7 @@ export async function createRenderer(opts: RendererOptions): Promise<Renderer> {
       app.destroy()
 
     audioManager.destroy()
+    canvasSceneExecutor.destroy()
     streamingMediaInputs.forEach(handle => handle.dispose())
     streamingMediaInputs.clear()
   }
@@ -1594,14 +1768,18 @@ function createRenderQueue(job: () => Promise<void> | void) {
       return done
     }
     running = true
-    do {
-      queued = false
-      await job()
-    } while (queued)
-    running = false
-    resolvePending?.()
-    pending = null
-    resolvePending = null
+    try {
+      do {
+        queued = false
+        await job()
+      } while (queued)
+    }
+    finally {
+      running = false
+      resolvePending?.()
+      pending = null
+      resolvePending = null
+    }
     return done
   }
 

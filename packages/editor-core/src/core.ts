@@ -88,6 +88,8 @@ export function createEditorCore(options: EditorCoreOptions): EditorCore {
     updateTrack: protocolManager.updateTrack,
     setCanvasSize: protocolManager.setCanvasSize,
     setFps: protocolManager.setFps,
+    upsertScene: protocolManager.upsertScene,
+    removeScene: protocolManager.removeScene,
     upsertKeyframe: keyframes.upsertKeyframe,
     moveKeyframe: keyframes.moveKeyframe,
     removeKeyframe: keyframes.removeKeyframe,

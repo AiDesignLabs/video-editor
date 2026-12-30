@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { IShaderParamSchemaItem } from '@video-editor/shared'
+import type { DeepReadonly } from 'vue'
 import type { EffectPreset, EffectPresetPreview } from '../types'
 import { computed, onBeforeUnmount } from 'vue'
 import NumberField from '../NumberField.vue'
@@ -14,6 +16,8 @@ const props = withDefaults(defineProps<{
   name?: string
   /** Filter-only strength, 0–1. */
   intensity?: number
+  /** Per-segment custom shader parameter values. */
+  params?: DeepReadonly<Record<string, number | readonly number[]>> | null
   /**
    * Selectable presets. `packages/ui` must not depend on the renderer, so the
    * host supplies these — the playground passes `listEffectDefinitions()`.
@@ -24,6 +28,7 @@ const props = withDefaults(defineProps<{
   presetId: '',
   name: '',
   intensity: 1,
+  params: undefined,
   presets: () => [],
   preview: undefined,
 })
@@ -31,7 +36,27 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'changePreset', preset: EffectPreset): void
   (e: 'changeIntensity', intensity: number | undefined): void
+  (e: 'changeParam', key: string, value: number | undefined): void
 }>()
+
+const activePreset = computed(() => props.presets.find(item => item.id === props.presetId))
+
+const scalarParamItems = computed<Array<{ key: string, schema: IShaderParamSchemaItem, value: number }>>(() => {
+  const schemaMap = activePreset.value?.paramsSchema
+  if (!schemaMap)
+    return []
+  const out: Array<{ key: string, schema: IShaderParamSchemaItem, value: number }> = []
+  for (const [key, schema] of Object.entries(schemaMap)) {
+    if (Array.isArray(schema.default))
+      continue
+    const raw = props.params?.[key]
+    const current = typeof raw === 'number' && Number.isFinite(raw)
+      ? raw
+      : (typeof schema.default === 'number' ? schema.default : schema.min)
+    out.push({ key, schema, value: current })
+  }
+  return out
+})
 
 const title = computed(() => (props.kind === 'filter' ? '滤镜' : '特效'))
 
@@ -112,6 +137,18 @@ function isSelected(preset: EffectPreset) {
       :model-value="intensity"
       :min="0" :max="1" :step="0.01" slider
       @update:model-value="value => emit('changeIntensity', value)"
+    />
+
+    <NumberField
+      v-for="item in scalarParamItems"
+      :key="item.key"
+      :label="item.schema.label"
+      :model-value="item.value"
+      :min="item.schema.min"
+      :max="item.schema.max"
+      :step="item.schema.step ?? 0.01"
+      slider
+      @update:model-value="value => emit('changeParam', item.key, value)"
     />
   </section>
 </template>

@@ -33,6 +33,7 @@ export interface SegmentTransitionInput {
   progress: number
   transitionId?: string
   transitionName?: string
+  params?: Record<string, number | number[]>
 }
 
 /**
@@ -240,6 +241,7 @@ export function createSegmentFilterCache(deps: SegmentFilterCacheDeps = {}): Seg
         timeMs: ctx.timeMs,
         progress: transition.progress,
         role: entry.transitionRole,
+        ...(transition.params ? { params: transition.params } : {}),
       })
     }
   }

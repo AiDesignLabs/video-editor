@@ -35,6 +35,7 @@ export interface VisualPlanItem {
     durationMs: number
     transitionId?: string
     transitionName?: string
+    params?: Record<string, number | number[]>
   }
   effects?: VisualEffectParam[]
 }
@@ -44,6 +45,7 @@ export interface VisualTrackEffectParam {
   segmentId: string
   effectId: string
   name: string
+  params?: Record<string, number | number[]>
 }
 
 export interface VisualTrackFilterParam {
@@ -52,6 +54,7 @@ export interface VisualTrackFilterParam {
   filterId: string
   name: string
   intensity: number
+  params?: Record<string, number | number[]>
 }
 
 export type VisualEffectParam = VisualTrackEffectParam | VisualTrackFilterParam

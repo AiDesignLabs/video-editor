@@ -45,8 +45,19 @@ export interface MaskUniforms {
   uCenter: number[]
   uHalfSize: number[]
   uFeather: number
+  uRoundCorner: number
+  uExpansion: number
   uRotation: number
   uInverse: number
+}
+
+function shapeToIndex(shape: IMask['shape']): number {
+  switch (shape) {
+    case 'ellipse': return 1
+    case 'heart': return 2
+    case 'star': return 3
+    default: return 0
+  }
 }
 
 /**
@@ -65,20 +76,22 @@ export function computeMaskUniforms(mask: IMask): MaskUniforms {
   const [cx, cy] = mask.center
   const [width, height] = mask.size
   return {
-    uShape: mask.shape === 'ellipse' ? 1 : 0,
+    uShape: shapeToIndex(mask.shape),
     uCenter: [0.5 + clamp(cx, -1, 1) * 0.5, 0.5 - clamp(cy, -1, 1) * 0.5],
     // Half-extents, floored so a degenerate size cannot divide by zero.
     uHalfSize: [Math.max(clamp(width, 0, 1) * 0.5, 1e-4), Math.max(clamp(height, 0, 1) * 0.5, 1e-4)],
     uFeather: clamp(mask.feather ?? 0, 0, 1),
+    uRoundCorner: clamp(mask.roundCorner ?? 0, 0, 1),
+    uExpansion: clamp(mask.expansion ?? 0, -0.5, 0.5),
     uRotation: ((mask.rotation ?? 0) * Math.PI) / 180,
     uInverse: mask.inverse ? 1 : 0,
   }
 }
 
 /**
- * Shape mask shader: one fragment covers both shapes through a signed distance
- * field normalized so `d == 1` is the mask edge. `rect` uses the per-axis
- * chebyshev distance, `ellipse` the euclidean length of the same offset.
+ * Shape mask shader: covers `rect` (with optional `roundCorner`), `ellipse`,
+ * `heart`, and 5-pointed `star` via normalized signed distance fields where
+ * `dist == 1.0 + uExpansion` is the mask boundary.
  */
 export const MASK_FRAGMENT = `
 precision highp float;
@@ -93,8 +106,49 @@ uniform float uShape;
 uniform vec2 uCenter;
 uniform vec2 uHalfSize;
 uniform float uFeather;
+uniform float uRoundCorner;
+uniform float uExpansion;
 uniform float uRotation;
 uniform float uInverse;
+
+float roundedRectDist(vec2 p, float r)
+{
+    float radius = clamp(r, 0.0, 0.999);
+    if (radius <= 0.0001) {
+        return max(abs(p.x), abs(p.y));
+    }
+    vec2 q = abs(p) - vec2(1.0 - radius);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    return 1.0 + d;
+}
+
+float heartDist(vec2 p)
+{
+    // Flip y so the heart point faces down in screen UV space (+y down).
+    vec2 q = vec2(p.x * 1.18, -p.y * 1.18 + 0.18);
+    float a = q.x * q.x + q.y * q.y - 0.68;
+    float eq = a * a * a - q.x * q.x * q.y * q.y * q.y;
+    // Map implicit curve eq==0 smoothly around normalized boundary 1.0
+    return 1.0 + eq * 0.85;
+}
+
+float star5Dist(vec2 p)
+{
+    // Inigo Quilez 5-pointed star SDF normalized so boundary == 1.0
+    vec2 q = vec2(abs(p.x), -p.y);
+    const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+    const vec2 k2 = vec2(-0.809016994375, -0.587785252292);
+    q -= 2.0 * max(dot(k1, q), 0.0) * k1;
+    q -= 2.0 * max(dot(k2, q), 0.0) * k2;
+    q.x = abs(q.x);
+    const float r = 1.0;
+    const float rf = 0.44;
+    q.y -= r;
+    vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+    float h = clamp(dot(q, ba) / dot(ba, ba), 0.0, r);
+    float sdf = length(q - ba * h) * sign(q.y * ba.x - q.x * ba.y);
+    return 1.0 + sdf;
+}
 
 void main(void)
 {
@@ -108,12 +162,20 @@ void main(void)
     vec2 rotated = vec2(offset.x * c - offset.y * s, offset.x * s + offset.y * c);
 
     vec2 normalized = rotated / uHalfSize;
-    float rectDist = max(abs(normalized.x), abs(normalized.y));
-    float ellipseDist = length(normalized);
-    float dist = mix(rectDist, ellipseDist, step(0.5, uShape));
+    float dist;
+    if (uShape < 0.5) {
+        dist = roundedRectDist(normalized, uRoundCorner);
+    } else if (uShape < 1.5) {
+        dist = length(normalized);
+    } else if (uShape < 2.5) {
+        dist = heartDist(normalized);
+    } else {
+        dist = star5Dist(normalized);
+    }
 
-    float inner = 1.0 - uFeather;
-    float alpha = 1.0 - smoothstep(inner, max(1.0, inner + 0.0001), dist);
+    float edge = max(0.02, 1.0 + uExpansion);
+    float inner = edge * (1.0 - uFeather);
+    float alpha = 1.0 - smoothstep(inner, max(edge, inner + 0.0001), dist);
     alpha = mix(alpha, 1.0 - alpha, step(0.5, uInverse));
 
     // Source is premultiplied, so scaling the whole texel keeps it consistent.
@@ -131,6 +193,8 @@ export function createMaskFilter(): Filter {
       uCenter: { value: [0.5, 0.5], type: 'vec2<f32>' },
       uHalfSize: { value: [0.5, 0.5], type: 'vec2<f32>' },
       uFeather: { value: 0, type: 'f32' },
+      uRoundCorner: { value: 0, type: 'f32' },
+      uExpansion: { value: 0, type: 'f32' },
       uRotation: { value: 0, type: 'f32' },
       uInverse: { value: 0, type: 'f32' },
     },
@@ -147,6 +211,8 @@ export function updateMaskFilter(filter: Filter, mask: IMask): void {
   writeVec2(bag, 'uCenter', uniforms.uCenter)
   writeVec2(bag, 'uHalfSize', uniforms.uHalfSize)
   bag.uFeather = uniforms.uFeather
+  bag.uRoundCorner = uniforms.uRoundCorner
+  bag.uExpansion = uniforms.uExpansion
   bag.uRotation = uniforms.uRotation
   bag.uInverse = uniforms.uInverse
 }

@@ -295,6 +295,7 @@ function computeTransition(
     transitionId: transition.id,
     transitionName: transition.name,
     durationMs: transition.duration,
+    ...(transition.params ? { params: transition.params } : {}),
   }
 }
 
@@ -362,6 +363,7 @@ function collectActiveEffects(protocol: IVideoProtocol, atMs: number): VisualEff
           segmentId: segment.id,
           effectId: segment.effectId,
           name: segment.name,
+          ...(segment.params ? { params: segment.params } : {}),
         })
       }
       else if (segment.segmentType === 'filter') {
@@ -374,6 +376,7 @@ function collectActiveEffects(protocol: IVideoProtocol, atMs: number): VisualEff
           intensity: keyframedIntensity !== undefined
             ? normalizeVolume(keyframedIntensity)
             : normalizeVolume(segment.intensity),
+          ...(segment.params ? { params: segment.params } : {}),
         })
       }
     }

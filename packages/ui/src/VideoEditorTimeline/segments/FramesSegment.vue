@@ -44,6 +44,12 @@ const isImageLike = computed(() => {
 })
 
 const isVideoLike = computed(() => (props.segment as { type?: string }).type === 'video')
+const isSceneLike = computed(() => (props.segment as { type?: string }).type === 'scene')
+
+const sceneLabel = computed(() => {
+  const segment = props.segment as { type?: string, sceneId?: string }
+  return segment.type === 'scene' ? (segment.sceneId || 'scene') : ''
+})
 
 /**
  * The video branch is only rendered when `isVideoLike`, so the `video` slot can
@@ -528,6 +534,16 @@ function handleMuteToggle(event: MouseEvent) {
       </slot>
     </template>
 
+    <!-- Procedural frame(t) scene shot -->
+    <template v-else-if="isSceneLike">
+      <slot name="scene" :segment="segment">
+        <div class="frames-segment__scene">
+          <span class="frames-segment__scene-tag">frame(t)</span>
+          <span class="frames-segment__scene-id">{{ sceneLabel }}</span>
+        </div>
+      </slot>
+    </template>
+
     <!-- 3D or other types -->
     <template v-else>
       <slot name="fallback" :segment="segment">
@@ -648,6 +664,38 @@ function handleMuteToggle(event: MouseEvent) {
 
 .frames-segment .frames-segment__placeholder--video {
   border-radius: 0;
+}
+
+.frames-segment .frames-segment__scene {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: #e0e7ff;
+  background: linear-gradient(125deg, #1e1b4b 0%, #312e81 48%, #0f172a 100%);
+}
+
+.frames-segment .frames-segment__scene-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.24);
+  border: 1px solid rgba(165, 180, 252, 0.35);
+}
+
+.frames-segment .frames-segment__scene-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  opacity: 0.9;
 }
 
 .frames-segment .frames-segment__overlay {

@@ -3,6 +3,7 @@ import type {
   IEffectSegment,
   IFilterSegment,
   IFramesSegmentUnion,
+  ISceneFramesSegment,
   IStickerSegment,
   ITextSegment,
   ITrackType,
@@ -27,6 +28,13 @@ export function isFramesSegment(segment: SegmentUnion): segment is IFramesSegmen
  */
 export function isVideoFramesSegment(segment: SegmentUnion): segment is IVideoFramesSegment {
   return segment.segmentType === 'frames' && 'type' in segment && segment.type === 'video'
+}
+
+/**
+ * Type guard: check if segment is procedural scene frames segment
+ */
+export function isSceneFramesSegment(segment: SegmentUnion): segment is ISceneFramesSegment {
+  return segment.segmentType === 'frames' && 'type' in segment && segment.type === 'scene'
 }
 
 /**

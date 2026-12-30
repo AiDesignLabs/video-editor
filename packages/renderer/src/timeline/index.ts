@@ -39,6 +39,16 @@ export {
 } from './evaluator'
 export { cubicBezierEase, findKeyframeTrack, sampleFrames, sampleKeyframes, sampleSegmentKeyframe, sampleVisualKeyframes } from './keyframes'
 export {
+  createLutEffectDefinition,
+  generateProceduralCubeLut,
+  LUT_3D_FRAGMENT,
+  MAX_LUT_3D_SIZE,
+  MIN_LUT_3D_SIZE,
+  parseCubeLut,
+  resolveProtocolLutDefinition,
+} from './lut-filter'
+export type { ParsedCubeLut } from './lut-filter'
+export {
   CHROMA_KEY_UNIFORM_GROUP,
   computeChromaKeyUniforms,
   computeMaskUniforms,

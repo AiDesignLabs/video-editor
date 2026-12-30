@@ -1,7 +1,10 @@
 import type { ITextBasic } from '@video-editor/shared'
 import type { RenderedTextBitmap, TextRun } from './text-bitmap'
+import { compileFlowerTextToSvg, hasFlowerTextFeatures, renderFlowerTextToImageBitmap } from './flower-text'
+import { sanitizeCssColorValue, sanitizeFontFamilyValue } from './safe-svg'
 import { renderTextRunsToImageBitmap } from './text-bitmap'
 
+export { compileFlowerTextToSvg, hasFlowerTextFeatures, renderFlowerTextToImageBitmap }
 export type { RenderedTextBitmap, TextRun } from './text-bitmap'
 
 const DEFAULT_TEXT_BITMAP_CACHE_LIMIT = 100
@@ -51,13 +54,11 @@ function applyColorOpacity(color: string, opacity?: number) {
 }
 
 export function buildTextCss(text: ITextBasic) {
-  const fontFamily = Array.isArray(text.fontFamily)
-    ? text.fontFamily.join(', ')
-    : text.fontFamily
-  const fontSize = text.fontSize ?? 32
+  const fontFamily = text.fontFamily ? sanitizeFontFamilyValue(text.fontFamily) : undefined
+  const fontSize = typeof text.fontSize === 'number' && Number.isFinite(text.fontSize) ? text.fontSize : 32
   const fontWeight = text.fontWeight ?? 'normal'
   const fontStyle = text.fontStyle ?? 'normal'
-  const fill = text.fill ?? '#ffffff'
+  const fill = sanitizeCssColorValue(text.fill, '#ffffff')
   const align = text.align ?? 'left'
 
   const css: string[] = [
@@ -71,25 +72,49 @@ export function buildTextCss(text: ITextBasic) {
 
   if (fontFamily)
     css.push(`font-family: ${fontFamily}`)
-  if (typeof text.letterSpacing === 'number')
+  if (typeof text.letterSpacing === 'number' && Number.isFinite(text.letterSpacing))
     css.push(`letter-spacing: ${text.letterSpacing}px`)
-  if (typeof text.leading === 'number')
+  if (typeof text.leading === 'number' && Number.isFinite(text.leading))
     css.push(`line-height: ${text.leading}px`)
-  if (text.background?.color)
-    css.push(`background: ${applyColorOpacity(text.background.color, text.background.opacity)}`)
-  if (text.stroke?.color && typeof text.stroke.width === 'number')
-    css.push(`-webkit-text-stroke: ${text.stroke.width}px ${applyColorOpacity(text.stroke.color, text.stroke.opacity)}`)
+  if (text.background?.color) {
+    const safeBg = sanitizeCssColorValue(text.background.color, '#000000')
+    css.push(`background: ${applyColorOpacity(safeBg, text.background.opacity)}`)
+  }
+  if (text.stroke?.color && typeof text.stroke.width === 'number' && Number.isFinite(text.stroke.width)) {
+    const safeStroke = sanitizeCssColorValue(text.stroke.color, '#000000')
+    css.push(`-webkit-text-stroke: ${text.stroke.width}px ${applyColorOpacity(safeStroke, text.stroke.opacity)}`)
+  }
   if (text.underline)
     css.push('text-decoration: underline')
-  if (text.dropShadow?.color && typeof text.dropShadow.distance === 'number') {
-    const angle = (text.dropShadow.angle ?? 45) * (Math.PI / 180)
+  if (text.dropShadow?.color && typeof text.dropShadow.distance === 'number' && Number.isFinite(text.dropShadow.distance)) {
+    const angle = ((text.dropShadow.angle ?? 45) * Math.PI) / 180
     const offsetX = Math.cos(angle) * text.dropShadow.distance
     const offsetY = Math.sin(angle) * text.dropShadow.distance
-    const blur = text.dropShadow.blur ?? 0
-    css.push(`text-shadow: ${offsetX}px ${offsetY}px ${blur}px ${applyColorOpacity(text.dropShadow.color, text.dropShadow.opacity)}`)
+    const blur = typeof text.dropShadow.blur === 'number' && Number.isFinite(text.dropShadow.blur) ? text.dropShadow.blur : 0
+    const safeShadow = sanitizeCssColorValue(text.dropShadow.color, '#000000')
+    css.push(`text-shadow: ${offsetX}px ${offsetY}px ${blur}px ${applyColorOpacity(safeShadow, text.dropShadow.opacity)}`)
   }
 
   return css.join('; ')
+}
+
+export async function renderStyledTextsBitmap(texts: readonly ITextBasic[], scale?: number): Promise<RenderedTextBitmap> {
+  if (!hasFlowerTextFeatures(texts))
+    return await renderTextBitmap(buildTextRuns([...texts]), scale)
+
+  const key = `flower::${JSON.stringify(texts)}::s${scale ?? 'auto'}`
+  const cached = textBitmapCache.get(key)
+  if (cached) {
+    touchCache(key, cached)
+    return cached
+  }
+
+  const bitmap = await renderFlowerTextToImageBitmap(texts, scale)
+  if (textBitmapCacheLimit > 0) {
+    textBitmapCache.set(key, bitmap)
+    trimCache()
+  }
+  return bitmap
 }
 
 export async function renderTextBitmap(runs: TextRun[], scale?: number) {
